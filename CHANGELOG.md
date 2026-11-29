@@ -6,6 +6,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Install instructions cover the Home Assistant Marketplace** (HA 2026.11
+  and newer), including how to get beta versions with the repository's
+  Pre-release switch. The HACS steps stay for HA 2026.10 and older.
+- The manifest now lists its category (`energy.ev_charging`) for the
+  Marketplace catalog. Older Home Assistant versions ignore it.
+
 ### Fixed
 - **Car connected counts OCPP "Finishing" as plugged in** (session over,
   cable still in) when it falls back to the status code, matching the

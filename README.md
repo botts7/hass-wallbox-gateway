@@ -70,12 +70,27 @@ charger power and allows for charging losses.
 
 ## Installation
 
-### Via HACS (when published)
+### Via the Marketplace (Home Assistant 2026.11 and newer)
+
+1. Settings → Marketplace → **Add from link** (it asks you to connect GitHub
+   the first time)
+2. Paste this repo URL and install **Wallbox BLE Gateway**
+3. Restart Home Assistant (a repair offers to do it for you)
+4. Settings → Devices & Services → Add Integration → search "Wallbox"
+
+**Beta versions:** the Marketplace offers stable releases only. To get
+pre-releases, go to Settings → Devices & Services → Marketplace, open the
+**Wallbox BLE Gateway** device and turn on its **Pre-release** switch (it's
+off by default).
+
+### Via HACS (Home Assistant 2026.10 and older)
 
 1. HACS → Integrations → ⋮ → Custom repositories
 2. Paste this repo URL, choose category **Integration**
 3. Install **Wallbox BLE Gateway**, restart HA
 4. Settings → Devices & Services → Add Integration → search "Wallbox"
+
+For a beta, use ⋮ → **Redownload** and turn on **Show beta versions**.
 
 ### Manual
 
@@ -139,7 +154,7 @@ integration over the `get_config`/`set_config` services. Keep them matched:
 | Integration | Pairs with Add-on | Notes |
 |------------:|:------------------|:------|
 | **≥ 0.38.0** | **≥ 0.58.0** | Solar plan, home schedule, inverter size and solar cap fields in the Add-on. |
-| **≥ 0.18.0** | **≥ 0.40.0** | Config bridge on the HACS **default** channel — no pre-release toggle needed. |
+| **≥ 0.18.0** | **≥ 0.40.0** | Config bridge in stable releases, no pre-release switch needed (Marketplace or HACS). |
 | 0.17.0b4 (beta) | 0.23.0 – 0.39.x | Bridge was beta-only; the Add-on's Charge Assistant needed it. |
 | ≤ 0.14.x | — | No config bridge; the Add-on's Charge Assistant page can't connect. |
 

@@ -5,6 +5,9 @@
     "energy",
     "recorder"
   ],
+  "categories": [
+    "energy.ev_charging"
+  ],
   "codeowners": [
     "@botts7"
   ],
