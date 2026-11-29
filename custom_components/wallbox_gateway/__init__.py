@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import GatewayCoordinator
+from .entity import coordinator_device_key
 from .schedule import async_setup_schedule_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -230,10 +231,9 @@ async def async_remove_config_entry_device(
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     live_ids: set[tuple[str, str]] = set()
     if coordinator is not None and coordinator.data:
-        serial = (coordinator.data.get("raw_status") or {}).get("chg_sn")
-        # The live device is serial-keyed once the serial is known, otherwise
-        # it is still the entry_id-keyed fallback — protect whichever applies.
-        live_ids.add((DOMAIN, serial) if serial else (DOMAIN, entry.entry_id))
+        # Protect the device under the key the entities currently use (the
+        # serial, the serial saved on the entry, or the entry_id fallback).
+        live_ids.add((DOMAIN, coordinator_device_key(coordinator)))
     return not any(ident in live_ids for ident in device_entry.identifiers)
 
 

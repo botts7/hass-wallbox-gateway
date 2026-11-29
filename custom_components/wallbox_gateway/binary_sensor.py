@@ -62,15 +62,19 @@ def _plug_reminder(entity: GatewayEntity) -> bool | None:
 
 
 # Charger status codes that mean a vehicle is plugged in. Mirrors the
-# firmware's WallboxBLE::carConnected() r_dat.st set (+ 19 = locked-with-car
-# from r_sta). NB: /api/status "sta_connected" is the gateway's WiFi station
-# state, NOT the car — do not use it here.
-_CAR_CONNECTED_CODES = frozenset({1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 18, 19})
+# firmware's WallboxBLE::carConnected() r_dat.st set (15 = OCPP "Finishing":
+# session over, cable still in; + 19 = locked-with-car from r_sta). NB:
+# /api/status "sta_connected" is the gateway's WiFi station state, NOT the
+# car — do not use it here.
+_CAR_CONNECTED_CODES = frozenset({1, 2, 3, 4, 5, 8, 10, 11, 12, 13, 15, 18, 19})
 
 
 def _car_connected(entity: GatewayEntity) -> bool | None:
     # Prefer the gateway's own flag if a firmware build exposes it on
-    # /api/status; otherwise derive from the live charger status code.
+    # /api/status; otherwise derive from the live charger status code. The
+    # flag is null until the gateway's first status poll after a boot (fw
+    # #93), which lands here too and reads unknown, not unplugged, until a
+    # status code arrives.
     val = entity._status().get("car_connected")
     if isinstance(val, bool):
         return val

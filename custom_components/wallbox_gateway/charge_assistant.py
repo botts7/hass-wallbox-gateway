@@ -203,6 +203,7 @@ from .charger_control import (
     ECO_SMART,
 )
 from .schedule_arbiter import NativeScheduleArbiter
+from .entity import coordinator_device_key
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -466,13 +467,22 @@ class ChargeAssistant:
 
         Entities are unique_id = "<serial>_<key>", registered to this entry,
         so we find the gateway's own car_connected / charging /
-        next_scheduled_charge without the user picking them.
+        next_scheduled_charge without the user picking them. An older
+        install can also hold a stale entry-id-keyed copy (created when HA
+        started before the gateway knew the serial, device_key.py), so the
+        entity under the live key wins over any other suffix match.
         """
         reg = er.async_get(self.hass)
+        coord = self._coordinator()
+        live = f"{coordinator_device_key(coord)}_{key}" if coord is not None else None
+        fallback = None
         for ent in er.async_entries_for_config_entry(reg, self.entry.entry_id):
-            if ent.domain == domain and ent.unique_id.endswith(f"_{key}"):
+            if ent.domain != domain or not ent.unique_id.endswith(f"_{key}"):
+                continue
+            if ent.unique_id == live:
                 return ent.entity_id
-        return None
+            fallback = fallback or ent.entity_id
+        return fallback
 
     # ------------------------------------------------------------------
     # Control arbitration (gateway control_owner + manual override)

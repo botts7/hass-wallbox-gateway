@@ -4,6 +4,30 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+- **Install instructions cover the Home Assistant Marketplace** (HA 2026.11
+  and newer), including how to get beta versions with the repository's
+  Pre-release switch. The HACS steps stay for HA 2026.10 and older.
+- The manifest now lists its category (`energy.ev_charging`) for the
+  Marketplace catalog. Older Home Assistant versions ignore it.
+
+### Fixed
+- **No more duplicate "_2" entities after a gateway reboot.** Straight
+  after the gateway boots it doesn't report the charger serial for a few
+  seconds. If Home Assistant started or reloaded the integration then, every
+  entity was created under a second device with `_2` entity ids, and the
+  originals went unavailable until the next restart. The integration now
+  falls back to the serial it saved when the gateway was set up, and the
+  Charge Assistant picks its live entities over any stale duplicate. If you
+  have an old duplicate device, delete it from the integration's page.
+- **Car connected counts OCPP "Finishing" as plugged in** (session over,
+  cable still in) when it falls back to the status code, matching the
+  gateway firmware. Straight after a gateway reboot, firmware #93 reports
+  the plug state as unknown until its first status poll; the sensor then
+  reads unknown, not unplugged.
+
 ## [0.38.1] - 2026-11-25
 
 ### Changed
