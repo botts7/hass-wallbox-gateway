@@ -13,8 +13,19 @@ from typing import Any
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from homeassistant.const import CONF_HOST
+
 from .const import DOMAIN
 from .coordinator import GatewayCoordinator
+from .device_key import device_key
+
+
+def coordinator_device_key(coordinator: GatewayCoordinator) -> str:
+    """The key this gateway's device and entities are registered under."""
+    entry = coordinator.entry
+    status = (coordinator.data or {}).get("raw_status") or {}
+    return device_key(status.get("chg_sn"), entry.unique_id,
+                      entry.data.get(CONF_HOST), entry.entry_id)
 
 
 class GatewayEntity(CoordinatorEntity[GatewayCoordinator]):
@@ -25,10 +36,10 @@ class GatewayEntity(CoordinatorEntity[GatewayCoordinator]):
     def __init__(self, coordinator: GatewayCoordinator, key: str) -> None:
         super().__init__(coordinator)
         self._key = key
-        # Charger serial is the stable identifier; fall back to entry_id
-        # for the rare case where /api/status hasn't returned it yet.
-        sn = (coordinator.data.get("raw_status") or {}).get("chg_sn")
-        self._device_serial = sn or coordinator.entry.entry_id
+        # Charger serial is the stable identifier. Straight after a gateway
+        # boot /api/status doesn't have it yet, so fall back to the serial the
+        # config entry saved at setup before the entry id (device_key.py).
+        self._device_serial = coordinator_device_key(coordinator)
         self._attr_unique_id = f"{self._device_serial}_{key}"
 
     @property
