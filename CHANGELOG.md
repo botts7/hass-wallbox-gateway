@@ -4,6 +4,15 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Car connected counts OCPP "Finishing" as plugged in** (session over,
+  cable still in) when it falls back to the status code, matching the
+  gateway firmware. Straight after a gateway reboot, firmware #93 reports
+  the plug state as unknown until its first status poll; the sensor then
+  reads unknown, not unplugged.
+
 ## [0.38.1] - 2026-11-25
 
 ### Changed
