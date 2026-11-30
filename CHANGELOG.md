@@ -4,7 +4,7 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.38.2] - 2026-11-29
 
 ### Changed
 - **Install instructions cover the Home Assistant Marketplace** (HA 2026.11
