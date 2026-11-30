@@ -34,6 +34,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import is_up as sun_is_up
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
@@ -455,6 +456,8 @@ class ChargeAssistant:
         # The charger's full-speed power, learned from its readings (charge_rate.py).
         self._rate_samples: list = []
         self._rate_saved_at: float = 0.0
+        # Last limited rate logged (None = full speed), so a change logs once.
+        self._rate_limited_logged: float | None = None
         # Plan the night around tomorrow's solar (solar_planner.py); created in
         # async_start when the strategy charges to a target.
         self._planner: SolarPlanner | None = None
@@ -545,6 +548,11 @@ class ChargeAssistant:
             self._last_balance = (data or {}).get("last_balance")
             self._restored_own = (data or {}).get("own_charge")
             self._rate_samples = list((data or {}).get("charge_rate") or [])
+            # Samples saved before the full-offer flag existed: night-time ones
+            # count, so a car already drawing less is caught straight away.
+            charge_rate.backfill_full_offer(
+                self._rate_samples,
+                lambda ts: self._sun_down(dt_util.utc_from_timestamp(ts)))
             self._own_record = self._restored_own
         except Exception as err:  # noqa: BLE001 — never block startup on this
             _LOGGER.debug("Charge Assistant: balance-state load failed: %s", err)
@@ -1338,11 +1346,24 @@ class ChargeAssistant:
     # ------------------------------------------------------------------
     def _sample_charge_rate(self) -> None:
         kw = self._live_charge_kw()
-        now = dt_util.utcnow().timestamp()
-        if charge_rate.add_sample(self._rate_samples, now, kw) and (
+        now_dt = dt_util.utcnow()
+        # The full current is on offer during our own grid charge, or with the
+        # sun down (Eco-Smart can't be holding back for solar then).
+        full_offer = self._own_record is not None or self._sun_down(now_dt)
+        now = now_dt.timestamp()
+        if charge_rate.add_sample(self._rate_samples, now, kw, full_offer) and (
                 now - self._rate_saved_at >= 1800):
             self._rate_saved_at = now
             self.hass.async_create_task(self._save_balance_state())
+
+    def _sun_down(self, when) -> bool:
+        """True when the sun is below the horizon at ``when`` (UTC). False
+        when HA can't tell (no location set), so nothing counts as full offer
+        that might be solar-throttled."""
+        try:
+            return not sun_is_up(self.hass, when)
+        except Exception:  # noqa: BLE001 - location missing / astral error
+            return False
 
     def _live_charge_kw(self) -> float | None:
         """The charger's live power in kW, or None when it isn't reported.
@@ -1360,12 +1381,25 @@ class ChargeAssistant:
         return None
 
     def charge_wall_kw(self) -> float | None:
-        """The charger's full-speed power at the wall: learned once there's
-        about half an hour of full-speed charging, else the configured
-        figure, else None."""
+        """The power to plan with at the wall: the rate the car really takes
+        when it draws less than the charger offers, else the learned
+        full-speed power (once there's about half an hour of it), else the
+        configured figure, else None."""
+        now = dt_util.utcnow().timestamp()
         learned = charge_rate.learned_kw(self._rate_samples)
-        if learned:
-            return learned
+        limited = charge_rate.limited_kw(self._rate_samples, now)
+        if limited != getattr(self, "_rate_limited_logged", None):
+            self._rate_limited_logged = limited
+            if limited:
+                _LOGGER.warning(
+                    "Charge Assistant: the car is drawing %.2f kW while the charger "
+                    "offers full current (learned full speed %.2f kW); planning "
+                    "charge times at %.2f kW", limited, learned or 0, limited)
+            elif learned:
+                _LOGGER.info("Charge Assistant: the car takes full speed again; "
+                             "planning charge times at %.2f kW", learned)
+        if limited or learned:
+            return limited or learned
         try:
             v = float(self._opts.get(CA_CHARGE_POWER_KW) or 0)
         except (TypeError, ValueError):

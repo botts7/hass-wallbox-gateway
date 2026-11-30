@@ -4,6 +4,19 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Charge times follow what the car really draws.** The learned charge power
+  is the charger's top rate over two weeks, so when a car or a fault limits
+  the draw (a car taking 12 A / 2.9 kW from a Wallbox offering 32 A), timed
+  charges kept planning at the old 7 kW and started far too late. Readings
+  now record whether the full current was on offer (our own grid charge, or
+  the sun down). When the latest such charge sits well below the learned
+  power, charge times use the rate the car actually takes, and a warning in
+  the log says so. The first full-speed charge after the limit lifts switches
+  back. The slow end of a charge to 100% doesn't count as a limit.
+
 ## [0.38.2] - 2026-11-29
 
 ### Changed
