@@ -47,7 +47,11 @@ from .const import (
     CA_TAP_PATH,
     CA_BATTERY_KWH,
     CA_BALANCE_ENABLED,
+    CA_BALANCE_FINISH,
     CA_BALANCE_INTERVAL_DAYS,
+    CA_BALANCE_MODE,
+    CA_BALANCE_REMIND,
+    CA_BALANCE_START_PCT,
     CA_BALANCE_TARGET_PCT,
     CA_CARS,
     CA_CAR_NAME,
@@ -1092,6 +1096,42 @@ class WallboxGatewayOptionsFlow(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                # How a balance runs: from any level (default), or from low
+                # (BYD: about 30% to 100%); finish in cheap hours + solar or
+                # overnight; remind when overdue (balance_schedule.py).
+                vol.Optional(
+                    CA_BALANCE_MODE, default=cur.get(CA_BALANCE_MODE, "any"),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="any", label="Top up from any level"),
+                            selector.SelectOptionDict(value="from_low", label="From low (start at or below the start level)"),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CA_BALANCE_START_PCT, default=cur.get(CA_BALANCE_START_PCT, 30),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=5, max=90, step=1, unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CA_BALANCE_FINISH, default=cur.get(CA_BALANCE_FINISH, "cheap"),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="cheap", label="Cheap hours and solar (can take a few nights)"),
+                            selector.SelectOptionDict(value="overnight", label="Finish overnight (may start before the cheap window)"),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CA_BALANCE_REMIND, default=cur.get(CA_BALANCE_REMIND, True),
+                ): selector.BooleanSelector(),
                 # Phase 3 — cheapest-window (needs a forecast-capable price entity).
                 vol.Optional(
                     CA_CHEAPEST, default=cur.get(CA_CHEAPEST, False)

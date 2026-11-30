@@ -70,7 +70,11 @@ from .const import (
     CA_SOC_ENTITY,
     CA_SOC_MAX_AGE,
     CA_BALANCE_ENABLED,
+    CA_BALANCE_FINISH,
     CA_BALANCE_INTERVAL_DAYS,
+    CA_BALANCE_MODE,
+    CA_BALANCE_REMIND,
+    CA_BALANCE_START_PCT,
     CA_BALANCE_TARGET_PCT,
     CA_BATTERY_KWH,
     CA_CHARGE_POWER_KW,
@@ -451,6 +455,10 @@ class ChargeAssistant:
         # target (ISO "YYYY-MM-DD" | None), persisted out-of-band so it survives
         # restarts without an options write (which would reload the entry).
         self._last_balance: str | None = None
+        # A from-low balance under way ({"started": date, "soc": %}) and the
+        # last overdue reminder date (balance_schedule.py). Persisted in the Store.
+        self._balance_cycle: dict | None = None
+        self._balance_reminded: str | None = None
         # Created lazily in async_start (Store needs a fully-initialised hass).
         self._balance_store: Store | None = None
         # The charger's full-speed power, learned from its readings (charge_rate.py).
@@ -546,6 +554,8 @@ class ChargeAssistant:
                 )
             data = await self._balance_store.async_load()
             self._last_balance = (data or {}).get("last_balance")
+            self._balance_cycle = (data or {}).get("balance_cycle")
+            self._balance_reminded = (data or {}).get("balance_reminded")
             self._restored_own = (data or {}).get("own_charge")
             self._rate_samples = list((data or {}).get("charge_rate") or [])
             # Samples saved before the full-offer flag existed: night-time ones
@@ -676,6 +686,7 @@ class ChargeAssistant:
         doesn't yet match what we want (covers post-reboot retries)."""
         self._last_coord_update = dt_util.utcnow()
         self._sample_charge_rate()
+        self._maybe_balance_reminder()
         if self._arbiter is None:
             return
         self._update_repair()
@@ -1449,7 +1460,8 @@ class ChargeAssistant:
             reason = f"to reach {target:.0f}% by {opts.get(CA_WINDOW_END)}"
             start_dt = self._next_local_minute(end) - timedelta(minutes=mins_needed)
             window_open = self._next_local_minute(start)
-            if start_dt < window_open <= self._next_local_minute(end):
+            if (start_dt < window_open <= self._next_local_minute(end)
+                    and not self._overnight_balance()):
                 start_dt = window_open   # can't fit before the window opens
             return (start_dt if start_dt > now else None), reason
         if self._departure_active():
@@ -1590,7 +1602,7 @@ class ChargeAssistant:
         # Periodic battery-balance: on a due night lift the target to the balance
         # % (full charge for LFP cell rebalancing). Never while the plugged car's
         # identity is still a guess — don't force a full charge on the wrong car.
-        if not self._uncertain() and self._balance_due():
+        if not self._uncertain() and self._balance_night(car):
             bt = self._balance_target()
             if bt > base:
                 base, source = bt, "balance"
@@ -1849,11 +1861,90 @@ class ChargeAssistant:
             self._last_balance, dt_util.now().date(), self._balance_interval()
         )
 
+    def _balance_mode(self) -> str:
+        m = self._opts.get(CA_BALANCE_MODE)
+        return m if m in (balance_schedule.MODE_ANY, balance_schedule.MODE_FROM_LOW) \
+            else balance_schedule.MODE_ANY
+
+    def _balance_finish(self) -> str:
+        f = self._opts.get(CA_BALANCE_FINISH)
+        return f if f in (balance_schedule.FINISH_CHEAP, balance_schedule.FINISH_OVERNIGHT) \
+            else balance_schedule.FINISH_CHEAP
+
+    def _balance_start_pct(self) -> float:
+        return balance_schedule.clamp_start_pct(
+            self._opts.get(CA_BALANCE_START_PCT, balance_schedule.DEFAULT_START_PCT))
+
+    def _balance_night(self, car) -> bool:
+        """Is tonight a balance night? "any": whenever one is due. "from_low":
+        while a balance started low is under way, or when it's due and the car
+        is plugged in at or below the start level (which starts one)."""
+        if self._balance_mode() == balance_schedule.MODE_ANY:
+            return self._balance_due()   # the original rule (checks enabled itself)
+        if not self._balance_enabled():
+            return False
+        today = dt_util.now().date()
+        if balance_schedule.cycle_active(self._balance_cycle, today):
+            return True
+        if self._balance_cycle is not None:
+            _LOGGER.info("Charge Assistant: the balance that started %s didn't reach "
+                         "%.0f%% in %d days; waiting for the next low night",
+                         self._balance_cycle.get("started"), self._balance_target(),
+                         balance_schedule.CYCLE_MAX_DAYS)
+            self._balance_cycle = None
+            self.hass.async_create_task(self._save_balance_state())
+        soc = self._read_float(self._cg(car, CA_SOC_ENTITY))
+        if not balance_schedule.should_start_cycle(
+                due=self._balance_due(), soc=soc, start_pct=self._balance_start_pct(),
+                plugged=self._plugged_in()):
+            return False
+        self._balance_cycle = {"started": today.isoformat(), "soc": round(soc, 1)}
+        _LOGGER.info("Charge Assistant: battery balance started at %.0f%% (at or below "
+                     "%.0f%%), charging to %.0f%%", soc, self._balance_start_pct(),
+                     self._balance_target())
+        self.hass.async_create_task(self._save_balance_state())
+        return True
+
+    def _overnight_balance(self) -> bool:
+        """A balance night set to finish overnight (may start before the window)."""
+        if not (self._balance_enabled()
+                and self._balance_finish() == balance_schedule.FINISH_OVERNIGHT):
+            return False
+        try:
+            return self._resolve_target(plan=False)[1] == "balance"
+        except Exception:  # noqa: BLE001 - never block the window decision
+            return False
+
+    def _maybe_balance_reminder(self) -> None:
+        """From-low balances wait for a low night; if none comes for twice the
+        interval, say so once per interval (don't force a top-up)."""
+        if not (self._balance_enabled()
+                and self._balance_mode() == balance_schedule.MODE_FROM_LOW
+                and self._opts.get(CA_BALANCE_REMIND, True)):
+            return
+        today = dt_util.now().date()
+        if balance_schedule.cycle_active(self._balance_cycle, today):
+            return
+        if not balance_schedule.reminder_due(self._last_balance, today,
+                                             self._balance_interval(), self._balance_reminded):
+            return
+        self._balance_reminded = today.isoformat()
+        self.hass.async_create_task(self._save_balance_state())
+        self.hass.async_create_task(self._send_notification("balance", message_override=(
+            f"Battery balance overdue: the last one was {self._last_balance}. Plug in "
+            f"some night at or below {self._balance_start_pct():.0f}% and it'll charge "
+            f"to {self._balance_target():.0f}%.")))
+
     def _note_balance_reached(self, soc: float) -> None:
         """Record that the pack reached the balance target today, so the next
         balance isn't due for another interval. Persisted via the Store (an
         options write would reload the entry mid-session)."""
-        if not (self._balance_enabled() and self._balance_due()):
+        if not self._balance_enabled():
+            return
+        if self._balance_mode() == balance_schedule.MODE_FROM_LOW:
+            if not balance_schedule.cycle_active(self._balance_cycle, dt_util.now().date()):
+                return   # only a balance that started low counts
+        elif not self._balance_due():
             return
         if soc is None or soc < self._balance_target():
             return
@@ -1861,6 +1952,7 @@ class ChargeAssistant:
         if self._last_balance == today:
             return
         self._last_balance = today
+        self._balance_cycle = None
         _LOGGER.info("Charge Assistant: battery balanced to %.0f%% — next in %d days",
                      self._balance_target(), self._balance_interval())
         self.hass.async_create_task(self._save_balance_state())
@@ -1870,6 +1962,8 @@ class ChargeAssistant:
             return
         try:
             await self._balance_store.async_save({"last_balance": self._last_balance,
+                                                  "balance_cycle": self._balance_cycle,
+                                                  "balance_reminded": self._balance_reminded,
                                                   "own_charge": self._own_record,
                                                   "charge_rate": self._rate_samples})
         except Exception as err:  # noqa: BLE001
@@ -3668,17 +3762,28 @@ class ChargeAssistant:
         now_local = dt_util.now()
         now_min = now_local.hour * 60 + now_local.minute
         mins_to_dep = mins_needed = None
+        prestart = bool(self._opts.get(CA_WINDOW_PRESTART))
         dep = self._next_departure()
         if dep is not None:
             mins_to_dep = max(0, int((dep - dt_util.utcnow()).total_seconds() // 60))
             if soc is not None and target is not None:
                 mins_needed = self._minutes_needed(soc, target)  # departure: 10-min buffer
+        if self._overnight_balance() and soc is not None and target is not None:
+            # Finish-overnight balance: the window END is the deadline, and the
+            # charge may start before the window to reach it.
+            end = charge_window.to_minutes(self._opts.get(CA_WINDOW_END))
+            need = self._minutes_needed(soc, target, self._window_finish_buffer())
+            if end is not None and need is not None:
+                to_end = (end - now_min) % (24 * 60)
+                if mins_to_dep is None or to_end < mins_to_dep:
+                    mins_to_dep, mins_needed = to_end, need
+                prestart = True
         return charge_window.evaluate(
             now_min,
             start=self._opts.get(CA_WINDOW_START),
             end=self._opts.get(CA_WINDOW_END),
             overrun=bool(self._opts.get(CA_WINDOW_OVERRUN)),
-            prestart=bool(self._opts.get(CA_WINDOW_PRESTART)),
+            prestart=prestart,
             target_met=(soc is not None and target is not None and soc >= target),
             minutes_to_departure=mins_to_dep,
             minutes_needed=mins_needed,
