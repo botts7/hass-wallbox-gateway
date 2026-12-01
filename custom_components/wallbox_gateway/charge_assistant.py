@@ -1399,7 +1399,12 @@ class ChargeAssistant:
         now = dt_util.utcnow().timestamp()
         learned = charge_rate.learned_kw(self._rate_samples)
         limited = charge_rate.limited_kw(self._rate_samples, now)
-        if limited != getattr(self, "_rate_limited_logged", None):
+        # Log when a limit starts or ends, or moves by 0.2 kW or more; not for
+        # every 0.01 kW wobble of the reading (2.88 -> 2.89 logged three times
+        # on the night of 30 Nov).
+        prev = getattr(self, "_rate_limited_logged", None)
+        if (limited is None) != (prev is None) or (
+                limited is not None and abs(limited - prev) >= 0.2):
             self._rate_limited_logged = limited
             if limited:
                 _LOGGER.warning(
