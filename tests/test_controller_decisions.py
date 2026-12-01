@@ -639,6 +639,126 @@ def test_balance_target_clamped_to_100():
     assert st["target_pct"] == 100.0 and st["source"] == "balance", st
 
 
+# ── balance from low (BYD style, about 30% to 100%, 30 Nov 2026) ─────
+def _from_low(soc, **extra):
+    opts = {C.CA_MODE: C.MODE_TARGET, C.CA_TARGET_PCT: 85, C.CA_SOC_ENTITY: "sensor.soc",
+            C.CA_BALANCE_ENABLED: True, C.CA_BALANCE_MODE: "from_low",
+            C.CA_BALANCE_START_PCT: 30, **extra}
+    ca, calls = build(opts, {"sensor.soc": FakeState(str(soc))})
+    ca._last_balance = "2026-11-14"   # due
+    return ca
+
+
+@case
+def test_from_low_waits_for_a_low_night():
+    """30 Nov: due, but the car is at 68%, not a real balance night."""
+    ca = _from_low(68)
+    st = ca.target_status()
+    assert st["source"] == "fixed" and st["target_pct"] == 85.0, st
+    assert ca._balance_cycle is None
+
+
+@case
+def test_from_low_starts_at_the_start_level_and_holds():
+    ca = _from_low(28)
+    st = ca.target_status()
+    assert st["source"] == "balance" and st["target_pct"] == 100.0, st
+    assert ca._balance_cycle["started"] == dt_util.now().date().isoformat()
+    assert ca._balance_cycle["soc"] == 28.0
+    # Charged overnight past the start level: still a balance until it's reached.
+    ca.hass.states._m["sensor.soc"] = FakeState("86")
+    assert ca.target_status()["source"] == "balance"
+
+
+@case
+def test_from_low_needs_the_car_plugged_in():
+    ca = _from_low(25)
+    ca._plugged_in = lambda: None
+    assert ca.target_status()["source"] == "fixed"
+    assert ca._balance_cycle is None
+
+
+@case
+def test_from_low_only_a_low_start_counts_as_done():
+    ca = _from_low(100)
+    ca._note_balance_reached(100.0)                 # 100% but never started low
+    assert ca._last_balance == "2026-11-14"
+    ca._balance_cycle = {"started": dt_util.now().date().isoformat(), "soc": 28}
+    ca._note_balance_reached(100.0)
+    assert ca._last_balance == dt_util.now().date().isoformat()
+    assert ca._balance_cycle is None
+
+
+@case
+def test_from_low_cycle_lapses_after_three_days():
+    ca = _from_low(70)
+    old = (dt_util.now().date() - timedelta(days=3)).isoformat()
+    ca._balance_cycle = {"started": old, "soc": 28}
+    assert ca.target_status()["source"] == "fixed"
+    assert ca._balance_cycle is None
+
+
+@case
+def test_from_low_reminds_once_when_overdue():
+    ca = _from_low(70)
+    ca._last_balance = (dt_util.now().date() - timedelta(days=14)).isoformat()
+    sent = []
+    ca._send_notification = lambda *a, **k: sent.append(k.get("message_override"))
+    ca._maybe_balance_reminder()
+    ca._maybe_balance_reminder()
+    assert len(sent) == 1 and "at or below 30%" in sent[0], sent
+    ca2 = _from_low(70, **{C.CA_BALANCE_REMIND: False})
+    ca2._last_balance = ca._last_balance
+    ca2._send_notification = lambda *a, **k: sent.append("x")
+    ca2._maybe_balance_reminder()
+    assert len(sent) == 1
+
+
+@case
+def test_any_mode_is_unchanged_and_never_reminds():
+    opts = {C.CA_MODE: C.MODE_TARGET, C.CA_TARGET_PCT: 85, C.CA_SOC_ENTITY: "sensor.soc",
+            C.CA_BALANCE_ENABLED: True}
+    ca, _ = build(opts, {"sensor.soc": FakeState("68")})
+    ca._last_balance = "2026-11-01"
+    assert ca.target_status()["source"] == "balance"   # any level, as before
+    sent = []
+    ca._send_notification = lambda *a, **k: sent.append(1)
+    ca._maybe_balance_reminder()
+    assert sent == []
+
+
+@case
+def test_overnight_balance_may_start_before_the_window():
+    """Finish overnight: 30% to 100% at 2.9 kW can't fit 00:00 to 06:00, so the
+    window end becomes the deadline and a pre-start is allowed."""
+    extra = {C.CA_BALANCE_FINISH: "overnight", C.CA_WINDOW_ENABLED: True,
+             C.CA_WINDOW_START: "00:00", C.CA_WINDOW_END: "06:00",
+             C.CA_BATTERY_KWH: 82.56}
+    ca = _from_low(28, **extra)
+    ca._charge_kw = lambda: 2.5
+    ca._balance_cycle = {"started": dt_util.now().date().isoformat(), "soc": 28}
+    assert ca._overnight_balance() is True
+    ca2 = _from_low(28, **{**extra, C.CA_BALANCE_FINISH: "cheap"})
+    ca2._balance_cycle = dict(ca._balance_cycle)
+    assert ca2._overnight_balance() is False
+
+    # The window check gets a pre-start with the window end as the deadline.
+    seen = {}
+    real = ca_mod.charge_window.evaluate
+    ca_mod.charge_window.evaluate = lambda now_min, **kw: seen.update(kw) or {
+        "in_window": False, "allow_charge": True, "reason": "x", "cost_warn": True}
+    try:
+        ca._window_decision(28.0, 100.0)
+        assert seen["prestart"] is True, seen
+        assert seen["minutes_needed"] > 6 * 60, seen      # 30 to 100% at 2.5 kW
+        assert 0 <= seen["minutes_to_departure"] < 24 * 60, seen
+        seen.clear()
+        ca2._window_decision(28.0, 100.0)
+        assert seen["prestart"] is False, seen            # cheap: no pre-start
+    finally:
+        ca_mod.charge_window.evaluate = real
+
+
 # ── surplus-source derivation ───────────────────────────────────────
 @case
 def test_surplus_value_grid_export_negative():

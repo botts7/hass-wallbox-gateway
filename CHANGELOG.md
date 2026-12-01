@@ -4,6 +4,34 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Choose how the battery balance runs.** The balance used to charge to the
+  balance level from wherever the car was, every N days. New options:
+  - **Balance type:** *Top up from any level* (the default, as before) or
+    *From low*, a real balance as BYD describes it (about 30% to 100%). Once
+    due, it waits for a night the car is plugged in at or below the start
+    level, then keeps the balance level until it's reached, for up to 3 days.
+    Only a balance that started low counts as done.
+  - **Start level** for *From low* (default 30%).
+  - **How to finish:** *Cheap hours and solar* (the window, then the charger's
+    own solar, over more than one night if needed) or *Finish overnight* (may
+    start before the cheap window to reach the level by the window end).
+  - **Reminder:** with *From low*, a notification when no balance has happened
+    for twice the interval, then once per interval. It never forces a top-up.
+
+### Fixed
+- **Charge times follow what the car really draws.** The learned charge power
+  is the charger's top rate over two weeks, so when a car or a fault limits
+  the draw (a car taking 12 A / 2.9 kW from a Wallbox offering 32 A), timed
+  charges kept planning at the old 7 kW and started far too late. Readings
+  now record whether the full current was on offer (our own grid charge, or
+  the sun down). When the latest such charge sits well below the learned
+  power, charge times use the rate the car actually takes, and a warning in
+  the log says so. The first full-speed charge after the limit lifts switches
+  back. The slow end of a charge to 100% doesn't count as a limit.
+
 ## [0.38.2] - 2026-11-29
 
 ### Changed

@@ -144,6 +144,14 @@ CA_HANDBACK_SOLAR = "handback_solar"      # bool (default False)
 CA_BALANCE_ENABLED = "balance_enabled"            # bool (default False)
 CA_BALANCE_TARGET_PCT = "balance_target_pct"      # SOC to hit on a balance night (default 100)
 CA_BALANCE_INTERVAL_DAYS = "balance_interval_days"  # days between balances (default 7)
+# How a balance runs (balance_schedule.py): "any" (default, charge to the target
+# from any level) or "from_low" (wait for a night at/below balance_start_pct);
+# finish "cheap" (window + solar, can take a few nights) or "overnight" (start
+# before the window if needed); remind after twice the interval with no balance.
+CA_BALANCE_MODE = "balance_mode"
+CA_BALANCE_START_PCT = "balance_start_pct"
+CA_BALANCE_FINISH = "balance_finish"
+CA_BALANCE_REMIND = "balance_remind"              # bool (default True)
 DEFAULT_BALANCE_TARGET_PCT = 100
 DEFAULT_BALANCE_INTERVAL_DAYS = 7
 

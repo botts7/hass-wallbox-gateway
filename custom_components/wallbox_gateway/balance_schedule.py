@@ -97,3 +97,73 @@ def night_target_pct(
     if balance_enabled and balance_due:
         return max(float(floor_pct), float(balance_target_pct)), True
     return float(floor_pct), False
+
+
+# ---------------------------------------------------------------------------
+# How a balance runs (30 Nov 2026). Users pick what their car, tariff and
+# solar can deliver:
+#   mode "any"      (default, the original behaviour): a due night charges to
+#                   the balance target from whatever level the car is at.
+#   mode "from_low" a real balance as BYD describes it, about 30% to 100%: once
+#                   due, it waits for a night the car is plugged in at or below
+#                   the start level, then keeps the balance target until it's
+#                   reached (a "cycle", up to CYCLE_MAX_DAYS), so the cheap
+#                   window and then solar can finish it over more than one night.
+#   finish "cheap"     charge only in the cheap window (and solar by day).
+#   finish "overnight" start before the window if needed to reach the target by
+#                   the window end (uses some dearer hours).
+# A reminder is due when no balance has happened for twice the interval.
+# ---------------------------------------------------------------------------
+
+MODE_ANY = "any"
+MODE_FROM_LOW = "from_low"
+FINISH_CHEAP = "cheap"
+FINISH_OVERNIGHT = "overnight"
+DEFAULT_START_PCT = 30.0
+CYCLE_MAX_DAYS = 3
+
+
+def clamp_start_pct(value) -> float:
+    """The start level for a from-low balance, 5 to 90 (default 30)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_START_PCT
+    return max(5.0, min(90.0, v))
+
+
+def cycle_active(cycle, today) -> bool:
+    """Is a from-low balance under way? Active from the day it started for
+    CYCLE_MAX_DAYS days (the window, then solar, then more nights)."""
+    if not isinstance(cycle, dict):
+        return False
+    started = _parse_date(cycle.get("started"))
+    day = _parse_date(today)
+    if started is None or day is None or started > day:
+        return False
+    return (day - started).days < CYCLE_MAX_DAYS
+
+
+def should_start_cycle(*, due: bool, soc, start_pct, plugged) -> bool:
+    """Start a from-low balance now? Due, plugged in, and at or below the
+    start level."""
+    if not due or plugged is not True or soc is None:
+        return False
+    try:
+        return float(soc) <= clamp_start_pct(start_pct)
+    except (TypeError, ValueError):
+        return False
+
+
+def reminder_due(last_balance, today, interval_days, last_reminded) -> bool:
+    """No balance for twice the interval, and not reminded within the last
+    interval."""
+    last = _parse_date(last_balance)
+    day = _parse_date(today)
+    if last is None or day is None or last > day:
+        return False
+    n = clamp_interval(interval_days)
+    if (day - last).days < 2 * n:
+        return False
+    told = _parse_date(last_reminded)
+    return told is None or told > day or (day - told).days >= n
