@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import logging
 import re
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -48,6 +49,8 @@ _LOGGER = logging.getLogger(__name__)
 # How often to re-check GitHub for a new release. Unauthenticated GitHub API is
 # rate-limited to 60 requests/hour per IP; every few hours is well within budget.
 _CHECK_INTERVAL = timedelta(hours=3)
+# A manual refresh re-checks GitHub too, but not more than once a minute.
+_MANUAL_CHECK_MIN_SECS = 60
 
 # git-describe tail appended to non-release builds: "-<commits>-g<sha>[-dirty]"
 # or a bare "-dirty" on a dirty checkout of a tagged commit. Stripped so a
@@ -172,6 +175,7 @@ class WallboxFirmwareUpdate(GatewayEntity, UpdateEntity):
         self._notes: str | None = None
         self._unsub = None
         self._attr_in_progress = False
+        self._last_check: float = -_MANUAL_CHECK_MIN_SECS   # monotonic, of the last GitHub check
 
     @property
     def _channel(self) -> str:
@@ -221,8 +225,19 @@ class WallboxFirmwareUpdate(GatewayEntity, UpdateEntity):
     def _async_check_cb(self, _now) -> None:
         self.hass.async_create_task(self._async_check())
 
+    async def async_update(self) -> None:
+        """A manual refresh (Settings > Updates > Check for updates, or the
+        homeassistant.update_entity action) also re-checks GitHub, so a new
+        release shows straight away instead of at the next 3-hourly check.
+        Coordinator entities aren't polled, so this only runs on request."""
+        await super().async_update()
+        now = time.monotonic()
+        if now - self._last_check >= _MANUAL_CHECK_MIN_SECS:
+            await self._async_check()
+
     async def _async_check(self) -> None:
         """Refresh the latest-release info from GitHub (best-effort)."""
+        self._last_check = time.monotonic()
         session = async_get_clientsession(self.hass)
         try:
             async with session.get(

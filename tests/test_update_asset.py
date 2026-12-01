@@ -15,6 +15,7 @@ import select  # noqa: F401,E402  (preload before the package shadows it)
 
 try:
     from wallbox_gateway.update import pick_asset
+    from wallbox_gateway import update as upd
     from wallbox_gateway.const import DEFAULT_BOARD
     _HA_OK = True
 except Exception as e:  # pragma: no cover - environment without HA
@@ -80,6 +81,36 @@ def test_single_bin_release_still_works():
 def test_no_named_asset_returns_none():
     rel = _rel("bootloader.bin", "firmware.bin")   # ambiguous, no board asset
     assert pick_asset(rel, "ota") is None
+
+
+@case
+def test_manual_refresh_rechecks_github_at_most_once_a_minute():
+    """1 Dec 2026: after v3.2.24 was published, "refresh" in HA didn't show it
+    (only the 3-hourly check did). async_update now re-checks GitHub, at most
+    once a minute, after the usual coordinator refresh."""
+    import asyncio
+
+    class _Coord:
+        refreshes = 0
+        async def async_request_refresh(self):
+            _Coord.refreshes += 1
+
+    ent = object.__new__(upd.WallboxFirmwareUpdate)
+    ent.coordinator = _Coord()
+    ent._last_check = -upd._MANUAL_CHECK_MIN_SECS
+    checks = []
+
+    async def fake_check():
+        ent._last_check = upd.time.monotonic()
+        checks.append(1)
+
+    ent._async_check = fake_check
+    asyncio.run(ent.async_update())
+    asyncio.run(ent.async_update())                 # straight after: throttled
+    assert len(checks) == 1 and _Coord.refreshes == 2, (checks, _Coord.refreshes)
+    ent._last_check -= upd._MANUAL_CHECK_MIN_SECS   # a minute later
+    asyncio.run(ent.async_update())
+    assert len(checks) == 2
 
 
 def main():

@@ -4,6 +4,14 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **"Check for updates" finds a new gateway firmware straight away.** The
+  firmware update only looked at GitHub every 3 hours, so a new release could
+  take that long to show. A manual check (Settings > Updates > Check for
+  updates) now looks at GitHub too, at most once a minute.
+
 ## [0.39.0] - 2026-12-01
 
 ### Added
