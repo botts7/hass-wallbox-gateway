@@ -4,7 +4,7 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.39.0] - 2026-12-01
 
 ### Added
 - **Choose how the battery balance runs.** The balance used to charge to the
@@ -21,6 +21,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - **Reminder:** with *From low*, a notification when no balance has happened
     for twice the interval, then once per interval. It never forces a top-up.
 
+### Changed
+- **Install instructions cover the Home Assistant Marketplace** (HA 2026.11
+  and newer), including how to get beta versions with the repository's
+  Pre-release switch. The HACS steps stay for HA 2026.10 and older.
+- The manifest now lists its category (`energy.ev_charging`) for the
+  Marketplace catalog. Older Home Assistant versions ignore it.
+
 ### Fixed
 - **Charge times follow what the car really draws.** The learned charge power
   is the charger's top rate over two weeks, so when a car or a fault limits
@@ -31,17 +38,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   power, charge times use the rate the car actually takes, and a warning in
   the log says so. The first full-speed charge after the limit lifts switches
   back. The slow end of a charge to 100% doesn't count as a limit.
-
-## [0.38.2] - 2026-11-29
-
-### Changed
-- **Install instructions cover the Home Assistant Marketplace** (HA 2026.11
-  and newer), including how to get beta versions with the repository's
-  Pre-release switch. The HACS steps stay for HA 2026.10 and older.
-- The manifest now lists its category (`energy.ev_charging`) for the
-  Marketplace catalog. Older Home Assistant versions ignore it.
-
-### Fixed
 - **No more duplicate "_2" entities after a gateway reboot.** Straight
   after the gateway boots it doesn't report the charger serial for a few
   seconds. If Home Assistant started or reloaded the integration then, every
