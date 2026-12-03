@@ -152,6 +152,9 @@ CA_BALANCE_MODE = "balance_mode"
 CA_BALANCE_START_PCT = "balance_start_pct"
 CA_BALANCE_FINISH = "balance_finish"
 CA_BALANCE_REMIND = "balance_remind"              # bool (default True)
+# Notify when the car draws well below what the charger offers, and when it's
+# back to full speed (charge_rate.limited_kw). bool, default True.
+CA_RATE_LIMIT_NOTIFY = "rate_limit_notify"
 DEFAULT_BALANCE_TARGET_PCT = 100
 DEFAULT_BALANCE_INTERVAL_DAYS = 7
 

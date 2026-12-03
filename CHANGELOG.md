@@ -6,6 +6,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **A notification when the car charges slower than the charger offers.**
+  When the car draws well below what the charger offers with the full current
+  available, you get one notification (with the rate and a hint to check for
+  a power limit in the Wallbox app or a limit in the car), and another when
+  it's back to full speed. It's sent once, not again after a restart. Turn it
+  off with `rate_limit_notify: false`. A car capped at 12 A for a week in
+  late November is what prompted it.
+
 ### Fixed
 - **"Check for updates" finds a new gateway firmware straight away.** The
   firmware update only looked at GitHub every 3 hours, so a new release could

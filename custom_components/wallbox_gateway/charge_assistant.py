@@ -70,6 +70,7 @@ from .const import (
     CA_SOC_ENTITY,
     CA_SOC_MAX_AGE,
     CA_BALANCE_ENABLED,
+    CA_RATE_LIMIT_NOTIFY,
     CA_BALANCE_FINISH,
     CA_BALANCE_INTERVAL_DAYS,
     CA_BALANCE_MODE,
@@ -466,6 +467,9 @@ class ChargeAssistant:
         self._rate_saved_at: float = 0.0
         # Last limited rate logged (None = full speed), so a change logs once.
         self._rate_limited_logged: float | None = None
+        # A "charging slower than offered" notice is out (persisted, so a restart
+        # doesn't send it again); cleared with a "back to full speed" notice.
+        self._rate_notice: bool = False
         # Plan the night around tomorrow's solar (solar_planner.py); created in
         # async_start when the strategy charges to a target.
         self._planner: SolarPlanner | None = None
@@ -556,6 +560,7 @@ class ChargeAssistant:
             self._last_balance = (data or {}).get("last_balance")
             self._balance_cycle = (data or {}).get("balance_cycle")
             self._balance_reminded = (data or {}).get("balance_reminded")
+            self._rate_notice = bool((data or {}).get("rate_notice"))
             self._restored_own = (data or {}).get("own_charge")
             self._rate_samples = list((data or {}).get("charge_rate") or [])
             # Samples saved before the full-offer flag existed: night-time ones
@@ -1414,6 +1419,7 @@ class ChargeAssistant:
             elif learned:
                 _LOGGER.info("Charge Assistant: the car takes full speed again; "
                              "planning charge times at %.2f kW", learned)
+        self._maybe_rate_notice(limited, learned)
         if limited or learned:
             return limited or learned
         try:
@@ -1421,6 +1427,27 @@ class ChargeAssistant:
         except (TypeError, ValueError):
             return None
         return v if v > 0 else None
+
+    def _maybe_rate_notice(self, limited: float | None, learned: float | None) -> None:
+        """Tell the user once when the car starts drawing well below what the
+        charger offers, and once when it's back to full speed. 26 Nov to 3 Dec
+        2026 a car sat at 12 A for a week before anyone noticed; this makes a
+        repeat show up the same night. Off with rate_limit_notify: false."""
+        if not self._opts.get(CA_RATE_LIMIT_NOTIFY, True):
+            return
+        if limited and not self._rate_notice:
+            self._rate_notice = True
+            msg = (f"Charging slower than the charger offers: the car is taking "
+                   f"{limited:.1f} kW, normally {learned or 0:.1f} kW. Charge times now "
+                   f"plan at {limited:.1f} kW. Check for a power limit in the Wallbox "
+                   f"app or a limit in the car.")
+        elif not limited and self._rate_notice and learned:
+            self._rate_notice = False
+            msg = f"Charging is back to full speed ({learned:.1f} kW)."
+        else:
+            return
+        self.hass.async_create_task(self._save_balance_state())
+        self.hass.async_create_task(self._send_notification("rate", message_override=msg))
 
     def _charge_kw(self) -> float:
         """Power reaching the battery (wall power times charging efficiency),
@@ -1970,7 +1997,8 @@ class ChargeAssistant:
                                                   "balance_cycle": self._balance_cycle,
                                                   "balance_reminded": self._balance_reminded,
                                                   "own_charge": self._own_record,
-                                                  "charge_rate": self._rate_samples})
+                                                  "charge_rate": self._rate_samples,
+                                                  "rate_notice": self._rate_notice})
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Charge Assistant: balance-state save failed: %s", err)
 

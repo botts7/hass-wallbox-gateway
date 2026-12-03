@@ -727,6 +727,63 @@ def test_any_mode_is_unchanged_and_never_reminds():
     assert sent == []
 
 
+# ── notice when the car draws below what the charger offers (3 Dec 2026) ──
+def _rate_ca(limited_now: bool, **extra):
+    opts = {C.CA_MODE: C.MODE_TARGET, C.CA_TARGET_PCT: 80, **extra}
+    ca, _ = build(opts, {})
+    now = dt_util.utcnow().timestamp()
+    s = [[now - 3 * 86400 + m * 60, 7.03, 1] for m in range(120)]      # full speed before
+    kw = 2.88 if limited_now else 7.02
+    s += [[now - 3600 + m * 60, kw, 1] for m in range(60)]              # the latest charge
+    ca._rate_samples = s
+    sent = []
+    ca._send_notification = lambda *a, **k: sent.append(k.get("message_override"))
+    return ca, sent
+
+
+@case
+def test_rate_notice_once_when_a_limit_starts():
+    ca, sent = _rate_ca(True)
+    assert ca.charge_wall_kw() == 2.88
+    ca.charge_wall_kw()
+    ca.charge_wall_kw()
+    assert len(sent) == 1 and "2.9 kW" in sent[0] and "7.0 kW" in sent[0], sent
+    assert ca._rate_notice is True
+
+
+@case
+def test_rate_notice_back_to_full_speed():
+    ca, sent = _rate_ca(False)
+    ca._rate_notice = True              # a limit notice was sent before
+    assert ca.charge_wall_kw() == 7.03
+    assert sent == ["Charging is back to full speed (7.0 kW)."], sent
+    assert ca._rate_notice is False
+    ca.charge_wall_kw()
+    assert len(sent) == 1
+
+
+@case
+def test_rate_notice_not_repeated_after_a_restart():
+    ca, sent = _rate_ca(True)
+    ca._rate_notice = True              # restored from the Store
+    ca.charge_wall_kw()
+    assert sent == []
+
+
+@case
+def test_rate_notice_can_be_turned_off():
+    ca, sent = _rate_ca(True, **{C.CA_RATE_LIMIT_NOTIFY: False})
+    assert ca.charge_wall_kw() == 2.88   # still plans at the real rate
+    assert sent == [] and ca._rate_notice is False
+
+
+@case
+def test_full_speed_sends_nothing():
+    ca, sent = _rate_ca(False)
+    ca.charge_wall_kw()
+    assert sent == []
+
+
 @case
 def test_overnight_balance_may_start_before_the_window():
     """Finish overnight: 30% to 100% at 2.9 kW can't fit 00:00 to 06:00, so the
