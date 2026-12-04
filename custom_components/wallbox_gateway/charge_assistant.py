@@ -168,6 +168,8 @@ from .const import (
     CA_WINDOW_OVERRUN,
     CA_WINDOW_PRESTART,
     CA_WINDOW_FINISH_BUFFER,
+    CA_WINDOW_EDGE_MARGIN,
+    CA_WINDOW_TIMING,
     DEFAULT_WINDOW_FINISH_BUFFER_MIN,
     CA_WINDOW_COST_WARN,
     CA_KEEP_SCHEDULE,
@@ -1321,7 +1323,9 @@ class ChargeAssistant:
         deadline is driving → start now. No energy model → start once in-window."""
         if not decision.get("in_window"):
             return True
-        end = charge_window.to_minutes(self._opts.get(CA_WINDOW_END))
+        s_str, e_str = self._window_edges()
+        start = charge_window.to_minutes(s_str)
+        end = charge_window.to_minutes(e_str)
         if end is None:
             return True
         try:
@@ -1334,8 +1338,10 @@ class ChargeAssistant:
         now_local = dt_util.now()
         now_min = now_local.hour * 60 + now_local.minute
         mins_to_end = (end - now_min) % (24 * 60)
+        since_open = (now_min - start) % (24 * 60) if start is not None else 0
         mins_needed = self._minutes_needed(soc, target, self._window_finish_buffer())
-        return mins_needed is None or mins_to_end <= mins_needed
+        return charge_window.start_due(self._opts.get(CA_WINDOW_TIMING),
+                                       since_open, mins_to_end, mins_needed)
 
     # ------------------------------------------------------------------
     # Next-start estimate (display) — "when will it start charging?"
@@ -1348,6 +1354,14 @@ class ChargeAssistant:
         if cand <= now_local:
             cand = cand + timedelta(days=1)
         return dt_util.as_utc(cand)
+
+    def _window_edges(self) -> tuple[str | None, str | None]:
+        """The cheap window as charging uses it: the configured start and end,
+        each pulled in by the edge margin (CA_WINDOW_EDGE_MARGIN, default 3
+        min) so a start or stop never lands on the tariff boundary."""
+        return charge_window.with_margin(
+            self._opts.get(CA_WINDOW_START), self._opts.get(CA_WINDOW_END),
+            self._opts.get(CA_WINDOW_EDGE_MARGIN, charge_window.DEFAULT_EDGE_MARGIN_MIN))
 
     def _window_finish_buffer(self) -> int:
         """Minutes to finish before the window END (CA_WINDOW_FINISH_BUFFER)."""
@@ -1485,16 +1499,22 @@ class ChargeAssistant:
         now = dt_util.utcnow()
         if opts.get(CA_WINDOW_ENABLED):
             mins_needed = self._minutes_needed(soc, target, self._window_finish_buffer())
-            end = charge_window.to_minutes(opts.get(CA_WINDOW_END))
-            start = charge_window.to_minutes(opts.get(CA_WINDOW_START))
+            s_str, e_str = self._window_edges()
+            end = charge_window.to_minutes(e_str)
+            start = charge_window.to_minutes(s_str)
             if end is None or start is None:
                 return None, ""
             reason = f"to reach {target:.0f}% by {opts.get(CA_WINDOW_END)}"
-            start_dt = self._next_local_minute(end) - timedelta(minutes=mins_needed)
-            window_open = self._next_local_minute(start)
-            if (start_dt < window_open <= self._next_local_minute(end)
-                    and not self._overnight_balance()):
-                start_dt = window_open   # can't fit before the window opens
+            end_dt = self._next_local_minute(end)
+            if self._overnight_balance():
+                # Finish-overnight balance: may start before the window opens.
+                start_dt = end_dt - timedelta(minutes=mins_needed)
+            else:
+                window_len = (end - start) % (24 * 60) or 24 * 60
+                open_dt = end_dt - timedelta(minutes=window_len)
+                offset = charge_window.planned_start_offset(
+                    opts.get(CA_WINDOW_TIMING), window_len, mins_needed)
+                start_dt = open_dt + timedelta(minutes=offset)
             return (start_dt if start_dt > now else None), reason
         if self._departure_active():
             dep = self._next_departure()
@@ -1802,8 +1822,9 @@ class ChargeAssistant:
         """0 inside the cheap window, minutes until it starts, None without one."""
         if not self._opts.get(CA_WINDOW_ENABLED):
             return None
-        start = charge_window.to_minutes(self._opts.get(CA_WINDOW_START))
-        end = charge_window.to_minutes(self._opts.get(CA_WINDOW_END))
+        s_str, e_str = self._window_edges()
+        start = charge_window.to_minutes(s_str)
+        end = charge_window.to_minutes(e_str)
         if start is None or end is None:
             return None
         now_local = dt_util.now()
@@ -2679,8 +2700,9 @@ class ChargeAssistant:
         by the cheap window if one is set. None when neither is configured."""
         win_h = None
         if self._opts.get(CA_WINDOW_ENABLED):
-            a = self._hhmm_to_min(self._opts.get(CA_WINDOW_START))
-            b = self._hhmm_to_min(self._opts.get(CA_WINDOW_END))
+            s_str, e_str = self._window_edges()
+            a = self._hhmm_to_min(s_str)
+            b = self._hhmm_to_min(e_str)
             if a is not None and b is not None:
                 span = (b - a) % (24 * 60)
                 win_h = (span or 24 * 60) / 60.0
@@ -3804,17 +3826,18 @@ class ChargeAssistant:
         if self._overnight_balance() and soc is not None and target is not None:
             # Finish-overnight balance: the window END is the deadline, and the
             # charge may start before the window to reach it.
-            end = charge_window.to_minutes(self._opts.get(CA_WINDOW_END))
+            end = charge_window.to_minutes(self._window_edges()[1])
             need = self._minutes_needed(soc, target, self._window_finish_buffer())
             if end is not None and need is not None:
                 to_end = (end - now_min) % (24 * 60)
                 if mins_to_dep is None or to_end < mins_to_dep:
                     mins_to_dep, mins_needed = to_end, need
                 prestart = True
+        s_str, e_str = self._window_edges()
         return charge_window.evaluate(
             now_min,
-            start=self._opts.get(CA_WINDOW_START),
-            end=self._opts.get(CA_WINDOW_END),
+            start=s_str,
+            end=e_str,
             overrun=bool(self._opts.get(CA_WINDOW_OVERRUN)),
             prestart=prestart,
             target_met=(soc is not None and target is not None and soc >= target),

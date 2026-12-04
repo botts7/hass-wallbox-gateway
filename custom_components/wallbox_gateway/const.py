@@ -71,6 +71,12 @@ CA_WINDOW_COST_WARN = "window_cost_warn"  # notify when a charge runs outside th
 # still lands inside the cheap window.
 CA_WINDOW_FINISH_BUFFER = "window_finish_buffer_min"
 DEFAULT_WINDOW_FINISH_BUFFER_MIN = 30
+# Pull the window in by this many minutes at both edges, so a start or stop
+# never lands on the tariff boundary (charge_window.with_margin; default 3).
+CA_WINDOW_EDGE_MARGIN = "window_edge_margin_min"
+# Where the charge sits in the window: "late" (default, finish at the end),
+# "middle", or "early" (start as the window opens). charge_window.start_due.
+CA_WINDOW_TIMING = "window_timing"
 
 # Coexistence (#152): solar-by-day + native-schedule-by-night. When on (Solar /
 # Smart+Solar only, and only meaningful with a charge window set), the schedule

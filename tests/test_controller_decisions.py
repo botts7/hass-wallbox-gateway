@@ -1379,6 +1379,7 @@ def test_finish_buffer_plan_display_matches():
     # The "next charge start" estimate uses the same buffer as the start gate:
     # window end minus (209 + 30) minutes.
     ca, _ = _night(end_h=6)
+    ca._opts[C.CA_WINDOW_EDGE_MARGIN] = 0   # the buffer alone (margin: see below)
     start, reason = ca._planned_start_dt(46.0, 75.0)
     end = ca_mod.charge_window.to_minutes(ca._opts[C.CA_WINDOW_END])
     end_dt = ca._next_local_minute(end)
@@ -1387,6 +1388,31 @@ def test_finish_buffer_plan_display_matches():
     ca._opts[C.CA_WINDOW_FINISH_BUFFER] = 60
     start2, _ = ca._planned_start_dt(46.0, 75.0)
     assert int((end_dt - start2).total_seconds() // 60) == 269
+
+
+@case
+def test_edge_margin_and_timing_move_the_planned_start():
+    """4 Dec 2026: stops at the window end landed at 06:00:51. The edge margin
+    keeps the charge inside both edges; timing picks late / middle / early."""
+    ca, _ = _night(end_h=6)
+    end_dt = ca._next_local_minute(ca_mod.charge_window.to_minutes(ca._opts[C.CA_WINDOW_END]))
+    late, _ = ca._planned_start_dt(46.0, 75.0)              # default margin 3
+    assert int((end_dt - late).total_seconds() // 60) == 239 + 3
+    ca._opts[C.CA_WINDOW_EDGE_MARGIN] = 5
+    late5, _ = ca._planned_start_dt(46.0, 75.0)
+    assert int((end_dt - late5).total_seconds() // 60) == 239 + 5
+    s_str, e_str = ca._window_edges()
+    assert e_str == ca_mod.charge_window.from_minutes(
+        ca_mod.charge_window.to_minutes(ca._opts[C.CA_WINDOW_END]) - 5)
+    ca._opts[C.CA_WINDOW_TIMING] = "early"
+    early, _ = ca._planned_start_dt(46.0, 75.0)
+    open_dt = ca._next_local_minute(ca_mod.charge_window.to_minutes(s_str))
+    if early is not None:                                   # None = already inside the window
+        assert early == open_dt or (open_dt - early).total_seconds() % 86400 == 0, (early, open_dt)
+    ca._opts[C.CA_WINDOW_TIMING] = "middle"
+    mid, _ = ca._planned_start_dt(46.0, 75.0)
+    if mid is not None and early is not None:
+        assert early < mid < late5, (early, mid, late5)
 
 
 @case
@@ -2151,7 +2177,7 @@ def test_feasibility_flags_when_window_too_short():
     states = {"sensor.byd": FakeState("30"), "sensor.tesla": FakeState("40")}
     ca, _ = build(opts, states)
     f = ca._feasibility()
-    assert f["available_hours"] == 6.0, f
+    assert f["available_hours"] == 5.9, f     # 00:03 to 05:57 with the default edge margin
     assert f["needed_hours"] > 6.0 and f["feasible"] is False, f
     assert f["feasibility_note"] and "prioritising" in f["feasibility_note"]
     # Loosen: only BYD needs a small top-up → fits in 6h → feasible

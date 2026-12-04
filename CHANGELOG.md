@@ -7,6 +7,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Choose when to charge within the cheap window:** *As late as possible*
+  (the default, as before), *Centred*, or *As early as possible*, so a car
+  that charges slower than planned still finishes inside the window.
+- **Stay a few minutes inside both window edges** (default 3 minutes). A charge
+  that ran to the window end was stopped about 50 seconds after it, and a
+  provider that logs in 5 or 15 minute blocks can bill that block at the next
+  rate. Note: with the default, charges now start and stop 3 minutes inside
+  the window.
 - **A notification when the car charges slower than the charger offers.**
   When the car draws well below what the charger offers with the full current
   available, you get one notification (with the rate and a hint to check for
