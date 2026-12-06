@@ -426,6 +426,9 @@ ENDPOINT_CHARGE_LOG = "/api/charge_log"
 # hourly and, before #8, took every entity down with them.
 HTTP_TIMEOUT = 4
 CHARGE_LOG_TIMEOUT = 12
+# Diagnostics pages (disconnects, health, boot): once a minute, 8 s budget.
+DIAG_INTERVAL = 60
+DIAG_TIMEOUT = 8
 
 # Target wall-clock interval between /api/charge_log reads. A charge log does
 # not need the 10 s tick the live sensors use; polling it every ~5 minutes

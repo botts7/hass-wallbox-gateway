@@ -32,6 +32,8 @@ from .resilience import (
 from .const import (
     CHARGE_LOG_INTERVAL,
     CHARGE_LOG_TIMEOUT,
+    DIAG_INTERVAL,
+    DIAG_TIMEOUT,
     CONF_POLL_INTERVAL,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
@@ -110,6 +112,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         # /api/charge_log rides its own wall-clock cadence rather than the tick.
         self._charge_log_every = cycles_for(CHARGE_LOG_INTERVAL, interval)
+        self._diag_every = cycles_for(DIAG_INTERVAL, interval)
         super().__init__(
             hass,
             LOGGER,
@@ -134,14 +137,24 @@ class GatewayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # slowest endpoint and the least time-critical one. Give it its own
         # ~5-minute cadence and a longer timeout rather than letting it ride the
         # 10 s tick on a 4 s budget (#8).
-        names = ["status", "charger", "diag", "health", "boot"]
+        names = ["status", "charger"]
         calls = [
             self.client.get(ENDPOINT_STATUS, timeout=HTTP_TIMEOUT),
             self.client.get(ENDPOINT_CHARGER, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_DIAG, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_HEALTH, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_BOOT, timeout=HTTP_TIMEOUT),
         ]
+        # The diagnostics pages (disconnects, health, boot history) only feed
+        # diagnostic sensors. Fetched with status and charger every 10 s on a
+        # 4 s budget, the gateway (which answers one request at a time) let
+        # them time out now and then (Dec 2026). Once a minute with a longer
+        # budget is plenty and halves the request load; in between they keep
+        # their prior value.
+        if due(self._poll_cycle, self._diag_every):
+            names += ["diag", "health", "boot"]
+            calls += [
+                self.client.get(ENDPOINT_DIAG, timeout=DIAG_TIMEOUT),
+                self.client.get(ENDPOINT_HEALTH, timeout=DIAG_TIMEOUT),
+                self.client.get(ENDPOINT_BOOT, timeout=DIAG_TIMEOUT),
+            ]
         if due(self._poll_cycle, self._charge_log_every):
             names.append("charge_log")
             calls.append(

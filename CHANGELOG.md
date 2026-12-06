@@ -24,6 +24,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   late November is what prompted it.
 
 ### Fixed
+- **No more "health / boot / diag could not be read" warnings.** The gateway's
+  diagnostics pages were fetched with the status every 10 seconds on a 4 second
+  budget, and the gateway (which answers one request at a time) let them time
+  out now and then. They're now read once a minute with an 8 second budget,
+  which also halves the requests the gateway has to answer.
 - **"Check for updates" finds a new gateway firmware straight away.** The
   firmware update only looked at GitHub every 3 hours, so a new release could
   take that long to show. A manual check (Settings > Updates > Check for
