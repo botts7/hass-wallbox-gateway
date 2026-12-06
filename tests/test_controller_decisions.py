@@ -219,6 +219,11 @@ def _floor_ca(soc, charging=False, mins_to_window=600, planner=True):
     ca._planner = _PlannerOn() if planner else None
     ca._is_charging = lambda: charging
     ca._mins_to_window = lambda: mins_to_window
+    # Outside the cheap window regardless of the clock: the tests run in UTC,
+    # and 00:00 to 06:00 UTC is inside this 00:00 to 06:00 window, which made
+    # these floor tests fail during those hours (found 6 Dec 2026).
+    ca._window_decision = lambda soc, target: {
+        "in_window": False, "allow_charge": False, "reason": "outside_window", "cost_warn": False}
     return ca, calls
 
 
