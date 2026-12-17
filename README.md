@@ -113,6 +113,15 @@ The integration probes `/api/health` + `/api/status` to confirm
 connectivity and pulls the charger serial number as the device's
 stable unique-id.
 
+### Heartbeat failsafe
+
+If the gateway's heartbeat failsafe is on (gateway `/config` > Heartbeat
+Failsafe, firmware with the failsafe), the integration sends the heartbeat
+for you every 20 s while Home Assistant runs. There is nothing to set up in the integration, and no
+heartbeat automation is needed. If Home Assistant stops, the heartbeats
+stop and the gateway lowers the charger to its failsafe current. Older
+firmware is never sent a heartbeat.
+
 ## Entities
 
 | Entity | Source | Device class |

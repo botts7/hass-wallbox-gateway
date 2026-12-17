@@ -4,6 +4,18 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Feeds the gateway's heartbeat failsafe.** With the failsafe turned on in
+  the gateway (`/config` > Heartbeat Failsafe, gateway firmware with
+  esp32-wallbox #101), the integration sends `POST /api/heartbeat` every
+  20 s while Home Assistant runs, so no heartbeat automation is needed. It
+  also beats while the failsafe is off, so turning it on (which reboots the
+  gateway) is covered before the next poll. Firmware without the failsafe is
+  never sent anything. A failed heartbeat is retried every 5 s and logged
+  once.
+
 ## [0.39.0] - 2026-12-01
 
 ### Added

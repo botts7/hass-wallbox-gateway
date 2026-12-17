@@ -28,6 +28,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import GatewayCoordinator
+from .failsafe_heartbeat import FailsafeHeartbeat
 from .entity import coordinator_device_key
 from .schedule import async_setup_schedule_services
 
@@ -60,6 +61,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    # Gateway heartbeat failsafe (fw #101): keep it fed while HA runs. Idle
+    # on firmware without the failsafe.
+    entry.async_on_unload(FailsafeHeartbeat(hass, entry, coordinator).start())
 
     # One-time migration: re-enable sensors we used to ship disabled-by-default.
     # Flipping entity_registry_enabled_default to True does NOT re-enable an
