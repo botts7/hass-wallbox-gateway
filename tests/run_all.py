@@ -54,6 +54,7 @@ MODULES = [
     "test_own_entity",             # CA picks its live entities over a stale duplicate; self-skips
     "test_release_default",        # release-default enforcer gating; needs HA; self-skips
     "test_failsafe_heartbeat",     # gateway failsafe heartbeat (fw #101); needs HA; self-skips
+    "test_failsafe_restore",       # opt-in current restore after a failsafe trip; self-skips
 ]
 
 

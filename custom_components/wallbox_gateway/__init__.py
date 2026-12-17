@@ -64,7 +64,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     # Gateway heartbeat failsafe (fw #101): keep it fed while HA runs. Idle
     # on firmware without the failsafe.
-    entry.async_on_unload(FailsafeHeartbeat(hass, entry, coordinator).start())
+    entry.async_on_unload(
+        await FailsafeHeartbeat(hass, entry, coordinator).async_start()
+    )
 
     # One-time migration: re-enable sensors we used to ship disabled-by-default.
     # Flipping entity_registry_enabled_default to True does NOT re-enable an

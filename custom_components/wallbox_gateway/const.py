@@ -9,6 +9,8 @@ CONF_HOST = "host"
 CONF_USERNAME = "username"
 CONF_PASSWORD = "password"
 CONF_POLL_INTERVAL = "poll_interval"
+# Put the charger current back after a gateway failsafe trip (off by default).
+CONF_FAILSAFE_RESTORE = "failsafe_restore_current"
 
 DEFAULT_USERNAME = "admin"
 DEFAULT_POLL_INTERVAL = 10  # seconds

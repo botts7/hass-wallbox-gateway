@@ -15,6 +15,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   gateway) is covered before the next poll. Firmware without the failsafe is
   never sent anything. A failed heartbeat is retried every 5 s and logged
   once.
+- **Put the current back after a failsafe trip** (Configure > Failsafe, off
+  by default). The gateway leaves the charger at the failsafe current after
+  a trip; with this on, Home Assistant remembers the charger's current
+  (kept across restarts) and sets it again after the first heartbeat that
+  ends the trip. Leave it off if an automation or load balancer sets the
+  current.
 
 ## [0.39.0] - 2026-12-01
 

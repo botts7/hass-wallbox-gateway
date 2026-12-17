@@ -8,8 +8,9 @@ automation for it.
 
 It is driven by the gateway's own /api/status: firmware with the failsafe
 reports a `failsafe` object there, firmware without it doesn't and is never
-sent anything. There is no integration option: turning the failsafe on in
-the gateway is the switch.
+sent anything. Turning the failsafe on in the gateway is the switch; the
+only integration option is whether to put the current back after a trip
+(failsafe_restore.py, off by default).
 
 The heartbeat goes out every 20 s whether the failsafe is on or off. A
 heartbeat is cheap on the gateway (no BLE, just a timestamp), and beating
@@ -35,6 +36,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 
 from .const import HTTP_TIMEOUT
+from .failsafe_restore import FailsafeRestore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -68,15 +70,25 @@ def heartbeat_due(now: float, last_sent: float | None, interval: float | None) -
 class FailsafeHeartbeat:
     """Sends the failsafe heartbeat for one gateway (one config entry)."""
 
-    def __init__(self, hass: HomeAssistant, entry: Any, coordinator: Any) -> None:
+    def __init__(
+        self, hass: HomeAssistant, entry: Any, coordinator: Any,
+        restore: FailsafeRestore | None = None,
+    ) -> None:
         self._hass = hass
         self._entry = entry
         self._coordinator = coordinator
+        self._restore = restore or FailsafeRestore(hass, entry, coordinator)
         self._last_sent: float | None = None
         self._inflight = False
         self._supported = False  # firmware has the failsafe, last we saw
         self._enabled: bool | None = None  # failsafe on, per the last reply
         self._failing = False    # last send failed (log once per outage)
+
+    async def async_start(self) -> Callable[[], None]:
+        """Load the saved pre-trip current, then start(). Returns the
+        unsubscribe callable for entry.async_on_unload."""
+        await self._restore.async_load()
+        return self.start()
 
     def start(self) -> Callable[[], None]:
         """Start the timer and send one heartbeat now if the firmware has the
@@ -112,6 +124,7 @@ class FailsafeHeartbeat:
                 "Wallbox gateway has the heartbeat failsafe: heartbeat every %.0f s",
                 interval,
             )
+        self._restore.observe(data)
         now = time.monotonic()
         if self._inflight or not heartbeat_due(now, self._last_sent, interval):
             return
@@ -137,6 +150,7 @@ class FailsafeHeartbeat:
         if self._failing:
             self._failing = False
             _LOGGER.info("Wallbox gateway failsafe heartbeat is getting through again")
+        await self._restore.after_heartbeat(now, data)
         enabled = failsafe_enabled({"failsafe": reply})
         if enabled != self._enabled:
             self._enabled = enabled
