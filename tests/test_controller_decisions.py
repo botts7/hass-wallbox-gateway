@@ -2830,6 +2830,29 @@ def _commuter_home_lately():
 
 
 @case
+def test_every_notification_tap_opens_a_page():
+    import asyncio
+    sent = []
+
+    class _Services:
+        async def async_call(self, domain, service, data, blocking=False, return_response=False):
+            sent.append(data)
+
+    ca, _ = _use_ca(50, "normal")
+    ca._opts[C.CA_NOTIFY_SERVICE] = "notify.phone"
+    ca.hass.services = _Services()
+    ca._tap_target = lambda user_path=None: user_path or "/local_wallbox_gateway"
+    asyncio.run(ca._send_notification("target", message_override="hi",
+                                      action_set="car_use:home:normal"))
+    d = sent[-1]["data"]
+    assert d["clickAction"] == d["url"] == "/local_wallbox_gateway", d
+    assert d["actions"][0]["title"] == "Switch"
+    asyncio.run(ca._send_notification("balance", message_override="plain"))
+    assert sent[-1]["data"] == {"clickAction": "/local_wallbox_gateway",
+                                "url": "/local_wallbox_gateway"}, sent[-1]
+
+
+@case
 def test_car_use_suggestion_with_switch_buttons_once_per_cooldown():
     import asyncio
     ca, _ = _use_ca(50, "normal")

@@ -33,6 +33,7 @@ from datetime import datetime, timedelta
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
@@ -195,6 +196,7 @@ from . import routine_watch
 from . import car_use
 from . import charge_rate
 from . import notify_payload
+from . import notify_tap
 from . import ca_config
 from . import charge_window
 from .legacy_schedule import is_original_pulsar
@@ -3004,6 +3006,21 @@ class ChargeAssistant:
             self._set_active_car(guess, "guess refined")
         await self._send_identity_prompt(guess)
 
+    def _tap_target(self, user_path: str | None = None) -> str | None:
+        """Where a tap on a notification goes (notify_tap)."""
+        panels = []
+        try:
+            panels = list((self.hass.data.get("frontend_panels") or {}).keys())
+        except Exception:  # noqa: BLE001 — no frontend (tests): device page
+            panels = []
+        device_id = None
+        try:
+            devs = dr.async_entries_for_config_entry(dr.async_get(self.hass), self.entry.entry_id)
+            device_id = devs[0].id if devs else None
+        except Exception:  # noqa: BLE001
+            device_id = None
+        return notify_tap.target(user_path, panels, device_id)
+
     def _notify_services(self) -> list[str]:
         raw = self._opts.get(CA_NOTIFY_SERVICE) or self._rem.get(CA_NOTIFY_SERVICE) or ""
         return [s.strip() for s in str(raw).split(",") if s.strip() and "." in s]
@@ -3021,7 +3038,8 @@ class ChargeAssistant:
         payload = {
             "title": "Which car is charging?",
             "message": f"🔌 Plugged in — is it the {gname}? Confirm, or pick another.",
-            "data": {"actions": actions, "tag": "wb_ca_identity"},
+            "data": notify_tap.with_tap({"actions": actions, "tag": "wb_ca_identity"},
+                                        self._tap_target()),
         }
         for svc in services:
             domain, name = svc.split(".", 1)
@@ -3199,7 +3217,7 @@ class ChargeAssistant:
         payload = {
             "title": "Plug in your car",
             "message": f"🔌 Plug in the {car} — {reason}",
-            "data": {"tag": "wb_ca_plugrec"},
+            "data": notify_tap.with_tap({"tag": "wb_ca_plugrec"}, self._tap_target()),
         }
         for svc in services:
             domain, name = svc.split(".", 1)
@@ -4626,9 +4644,11 @@ class ChargeAssistant:
                     actions.append({"action": CA_SNOOZE_ACTION, "title": "Snooze 1h"})
                     actions.append({"action": CA_SKIP_ACTION, "title": "Skip"})
                     data["actions"] = actions
-                if cfg.get(CA_TAP_PATH):
-                    data["clickAction"] = cfg[CA_TAP_PATH]
 
+            # A tap opens a useful page (notify_tap): the reminder's own "Tap
+            # opens" path, else the app panel, else the charger's device page.
+            data = notify_tap.with_tap(data, self._tap_target(
+                cfg.get(CA_TAP_PATH) if message_override is None else None))
             payload = {"title": cfg.get(CA_TITLE) or "Wallbox", "message": message}
             if data:
                 payload["data"] = data

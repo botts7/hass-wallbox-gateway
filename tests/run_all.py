@@ -37,6 +37,7 @@ MODULES = [
     "test_manual_balance",         # one-off balance request (Balance tonight / now)
     "test_usage_mode",             # car use: normal / home more / away
     "test_routine_watch",          # suggest a car use when the routine changes
+    "test_notify_tap",             # where a notification tap goes
     "test_floor_guard",            # keep the car at or above the floor at any time
     "test_start_watch",            # start watcher: never interrupt the handshake (28 Oct)
     "test_solar_plan",             # plan around tomorrow's solar (pure modules)
