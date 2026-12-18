@@ -182,6 +182,8 @@ CA_SOLAR_OUTLOOK_ENTITY = "solar_outlook_entity"   # sensor with an hourly list 
 CA_SOLAR_PRODUCTION_ENTITY = "solar_production_entity"  # energy sensor, kWh (learns the correction)
 CA_SOLAR_BASELINE_KW = "solar_baseline_kw"         # house daytime load taken off (forecast path)
 CA_SOLAR_FLOOR_PCT = "solar_floor_pct"             # always charged overnight
+CA_ROUTINE_ZONES = "routine_zones"                 # zone entity ids the car goes to on a normal routine (Work, ...)
+CA_CAR_USE_SUGGEST = "car_use_suggest"             # bool: suggest a Car use when the routine changes (default on)
 CA_HOME_RESERVE = "home_reserve_pct"               # car use "home more": reserve (and floor) cap
 CA_CRITICAL_PCT = "critical_floor_pct"             # optional: below it, grid-charge to it now
 CA_TOPUP_WAIT_CHEAP = "topup_wait_cheap"           # bool: critical/floor top-ups wait for the cheap window
@@ -313,6 +315,7 @@ CA_SNOOZE_ACTION = "WB_CA_SNOOZE"
 CA_SKIP_ACTION = "WB_CA_SKIP"
 # Identity: confirm-on-plug "which car?" actions are "WB_CA_CAR|<name>".
 CA_CAR_ACTION_PREFIX = "WB_CA_CAR|"
+CA_USE_ACTION_PREFIX = "WB_CA_USE|"   # + "<entry_id>|<mode or no>"
 
 # Multi-vehicle policy while the plugged-in car is still a GUESS (before the user
 # confirms / SOC-rise settles it):

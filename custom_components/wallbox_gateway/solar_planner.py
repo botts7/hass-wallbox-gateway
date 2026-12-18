@@ -221,6 +221,19 @@ class SolarPlanner:
         _LOGGER.info("Solar planner: seeded %d half hours of car location history", n)
         await self._save()
 
+    def presence(self) -> tuple[dict, str]:
+        """Half-hourly presence for the Car use suggestions (routine_watch):
+        the car location pattern when a location entity is set and has a week
+        of history, else the plug-in pattern."""
+        if self._location_entity() and HP.history_days(self._loc) >= 7:
+            return self._loc, "location"
+        return self._home, "plug"
+
+    def plug_row(self, day) -> list | None:
+        """One day's plug-in half hours (1 plugged / 0 not / None), or None."""
+        row = self._home.get(day.isoformat())
+        return row if isinstance(row, list) and len(row) == 48 else None
+
     def usage_chance(self, t: datetime) -> float | None:
         """Chance the car is home in the half hour starting at local ``t``, for
         'will it be needed': from the car location entity when set, else the
@@ -397,8 +410,8 @@ class SolarPlanner:
     def _home_chance(self, today, min_days: int, sched: list | None = None):
         # Car use "home more": the user says the car is home now, so count it
         # home in every daylight hour without waiting for the learned pattern.
-        use = getattr(getattr(self, "_ca", None), "car_use", None)
-        if use is not None and use() == "home":
+        assumed = getattr(getattr(self, "_ca", None), "home_assumed", None)
+        if assumed is not None and assumed():
             return lambda hour: 1.0
         if sched:
             return lambda hour: HS.hour_chance(sched, hour)

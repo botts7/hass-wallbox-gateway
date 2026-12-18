@@ -2802,6 +2802,165 @@ def test_car_use_past_until_is_a_validation_error():
         raise AssertionError("a past until date was accepted")
 
 
+
+class _Presence:
+    def __init__(self, days, source="location"):
+        self._d, self._s = days, source
+    def mode(self):
+        return "on"
+    def night_target(self, r):
+        return r
+    def presence(self):
+        return self._d, self._s
+
+
+def _commuter_home_lately():
+    """3 commuter weeks (out Mon-Fri 07:30-19:00), then the last two weekdays
+    before today at home."""
+    out = [1] * 15 + [0] * 23 + [1] * 10
+    home = [1] * 48
+    today = dt_util.now().date()
+    days = {}
+    for back in range(1, 40):
+        d = today - timedelta(days=back)
+        days[d.isoformat()] = home if d.weekday() >= 5 else out
+    n = 0
+    for back in range(1, 10):
+        d = today - timedelta(days=back)
+        if d.weekday() < 5:
+            days[d.isoformat()] = home
+            n += 1
+            if n == 2:
+                break
+    return days
+
+
+@case
+def test_car_use_suggestion_with_switch_buttons_once_per_cooldown():
+    import asyncio
+    ca, _ = _use_ca(50, "normal")
+    ca._planner = _Presence(_commuter_home_lately())
+    sent = []
+    async def fake_send(source, message_override=None, action_set=None):
+        sent.append((message_override, action_set))
+    async def no_save():
+        return None
+    ca._send_notification = fake_send
+    ca._save_balance_state = no_save
+    ca._opts[C.CA_NOTIFY_SERVICE] = "notify.phone"
+    asyncio.run(ca._check_routine())
+    assert len(sent) == 1 and sent[0][1] == "car_use:normal:home", sent
+    assert "Switch Car use to Home more?" in sent[0][0], sent
+    asyncio.run(ca._check_routine())                 # same day: cooldown
+    assert len(sent) == 1, sent
+    ca._opts[C.CA_CAR_USE_SUGGEST] = False           # turned off
+    ca._use_suggested = None
+    asyncio.run(ca._check_routine())
+    assert len(sent) == 1, sent
+
+
+@case
+def test_car_use_suggestion_tap_switches_only_this_gateway():
+    ca, _ = _use_ca(50, "normal")
+    got = []
+    async def fake_set(mode, until=None):
+        got.append(mode)
+    ca.async_set_car_use = fake_set
+    ran = []
+    ca.hass.async_create_task = lambda coro: (ran.append(1), asyncio_run(coro))
+    class Ev:
+        def __init__(self, a):
+            self.data = {"action": a}
+    ca._on_use_action(Ev("WB_CA_USE|e1|normal|home"))
+    ca._on_use_action(Ev("WB_CA_USE|other|normal|away"))   # another gateway's button
+    ca._on_use_action(Ev("WB_CA_USE|e1|normal|no"))        # Not now
+    ca._on_use_action(Ev("WB_CA_USE|e1|away|normal"))      # stale: made in another mode
+    ca._on_use_action(Ev("WB_CA_START"))
+    assert got == ["home"], got
+
+
+@case
+def test_home_more_stops_assuming_home_after_3h_out_or_unplugged_today():
+    from wallbox_gateway.solar_planner import SolarPlanner
+    ca, _ = _use_ca(50, "home")
+    now = dt_util.now()
+    judged = now.date() - timedelta(days=1) if now.hour < 12 else now.date()
+    rows = {}
+    class P:
+        def mode(self):
+            return "on"
+        def night_target(self, r):
+            return r
+        def plug_row(self, day):
+            return rows.get(day)
+    ca._planner = P()
+    rows[judged] = [1] * 48
+    assert ca.home_assumed()
+    for i in range(14, 20):               # 07:00 to 10:00 unplugged / out (always seen:
+        rows[judged][i] = 0               # yesterday before noon, today after)
+    assert not ca.home_assumed()
+    sp = object.__new__(SolarPlanner)
+    sp._ca, sp._home, sp._opts = ca, {}, (lambda: ca._opts)
+    assert sp._home_chance(now.date(), 14)(now) is None     # learned pattern again
+    assert ca.usage_floor(50) == 30.0                       # reserve stays lowered
+    ca._usage = None
+    assert not ca.home_assumed()
+
+
+@case
+def test_routine_place_visits_are_recorded_from_the_car_tracker():
+    ca, _ = _use_ca(50, "home", **{C.CA_ROUTINE_ZONES: ["zone.work"],
+                                   C.CA_CAR_LOCATION_ENTITY: "device_tracker.car"})
+    ca.hass.states._m["zone.work"] = FakeState("0", {"friendly_name": "Work"})
+    async def no_save():
+        return None
+    ca._save_balance_state = no_save
+    class Ev:
+        def __init__(self, st):
+            self.data = {"new_state": FakeState(st)}
+    ca._on_car_location(Ev("not_home"))
+    ca._on_car_location(Ev("Shops"))
+    assert ca._routine_visits == {}
+    ca._on_car_location(Ev("Work"))
+    assert ca._routine_visits == {dt_util.now().date().isoformat(): "Work"}
+
+
+@case
+def test_home_more_day_out_still_counts_after_midnight():
+    ca, _ = _use_ca(50, "home")
+    rows = {}
+    class P:
+        def mode(self):
+            return "on"
+        def night_target(self, r):
+            return r
+        def plug_row(self, day):
+            return rows.get(day)
+    ca._planner = P()
+    import datetime as _dt
+    yesterday = _dt.date(2026, 12, 17)
+    rows[yesterday] = [1] * 15 + [0] * 23 + [1] * 10     # out all day yesterday
+    real = ca_mod.dt_util.now
+    try:
+        ca_mod.dt_util.now = lambda: _dt.datetime(2026, 12, 18, 0, 30, tzinfo=_dt.timezone.utc)
+        assert not ca.home_assumed()                        # 00:30: still judged on yesterday
+        ca_mod.dt_util.now = lambda: _dt.datetime(2026, 12, 18, 13, 0, tzinfo=_dt.timezone.utc)
+        assert ca.home_assumed()                            # afternoon: today (no row = home)
+    finally:
+        ca_mod.dt_util.now = real
+
+
+@case
+def test_home_zone_is_never_a_routine_place():
+    ca, _ = _use_ca(50, "home", **{C.CA_ROUTINE_ZONES: ["zone.home"]})
+    assert ca._routine_zone_names() == set()
+
+
+def asyncio_run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
 def main():
     if not _HA_OK:
         return

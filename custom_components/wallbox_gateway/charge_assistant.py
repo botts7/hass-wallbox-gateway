@@ -164,6 +164,10 @@ from .const import (
     CA_WINDOW_ENABLED,
     CA_SOLAR_FLOOR_PCT,
     CA_HOME_RESERVE,
+    CA_CAR_USE_SUGGEST,
+    CA_ROUTINE_ZONES,
+    CA_CAR_LOCATION_ENTITY,
+    CA_USE_ACTION_PREFIX,
     DEFAULT_SOLAR_FLOOR_PCT,
     SOLAR_PLAN_ON,
     CA_WINDOW_START,
@@ -187,6 +191,7 @@ from .const import (
 from . import balance_schedule
 from . import manual_balance
 from . import usage_mode
+from . import routine_watch
 from . import car_use
 from . import charge_rate
 from . import notify_payload
@@ -404,6 +409,15 @@ class ChargeAssistant:
         self._cap_hold = False
         # Car use (usage_mode.py): {"mode", "until"} or None (= normal).
         self._usage: dict | None = None
+        # When Car use last changed (ISO local), and the last suggestion made
+        # (routine_watch): {"kind", "date"}.
+        self._usage_changed: str | None = None
+        self._use_suggested: dict | None = None
+        # {kind: "ISO local"}: when each suggestion was last made or dismissed;
+        # only newer evidence asks again (routine_watch "asked").
+        self._use_asked: dict = {}
+        # Days the car went to a routine place: {"YYYY-MM-DD": zone name}.
+        self._routine_visits: dict = {}
         # A grid charge to the floor outside the cheap window (floor_guard.py).
         self._floor_charging = False
         self._floor_charge_to: float | None = None   # where a running floor charge stops
@@ -582,6 +596,16 @@ class ChargeAssistant:
             # hand back to solar once the car drops below the cap (12 Dec 2026).
             self._cap_hold = bool((data or {}).get("cap_hold"))
             self._usage = (data or {}).get("car_use")
+            self._usage_changed = (data or {}).get("car_use_changed")
+            self._use_suggested = (data or {}).get("car_use_suggested")
+            self._routine_visits = dict((data or {}).get("routine_visits") or {})
+            self._use_asked = dict((data or {}).get("car_use_asked") or {})
+            if not self._usage_changed:
+                # No change time yet (a mode set before it was kept, or the
+                # first start with suggestions): count from now, so older days
+                # never drive a suggestion. Saved straight away.
+                self._usage_changed = dt_util.now().replace(tzinfo=None).isoformat(timespec="minutes")
+                self._usage_backfilled = True
             self._restored_own = (data or {}).get("own_charge")
             self._rate_samples = list((data or {}).get("charge_rate") or [])
             # Samples saved before the full-offer flag existed: night-time ones
@@ -597,6 +621,9 @@ class ChargeAssistant:
         # on never triggers a surprise immediate 100% charge — the first balance
         # lands one interval later. (Also does the async_save that properly warms
         # the Store cache, which a hand-written file can't after startup.)
+        if getattr(self, "_usage_backfilled", False):
+            self._usage_backfilled = False
+            await self._save_balance_state()
         if self._balance_enabled() and not self._last_balance:
             self._last_balance = dt_util.now().date().isoformat()
             _LOGGER.info("Charge Assistant: balance enabled — clock starts today, "
@@ -624,6 +651,18 @@ class ChargeAssistant:
             self._planner = SolarPlanner(self.hass, self.entry.entry_id, self,
                                          lambda: self._opts)
             await self._planner.async_start()
+            # Suggest a Car use when the routine changes (routine_watch): a
+            # mid-morning and an evening look, buttons on the notification.
+            for hour in (10, 19):
+                self._unsubs.append(async_track_time_change(
+                    self.hass, self._on_routine_check, hour=hour, minute=5, second=0))
+            self._unsubs.append(self.hass.bus.async_listen(
+                "mobile_app_notification_action", self._on_use_action))
+            # Routine places: note the days the car's tracker enters one.
+            loc = self._opts.get(CA_CAR_LOCATION_ENTITY)
+            if loc and self._opts.get(CA_ROUTINE_ZONES):
+                self._unsubs.append(async_track_state_change_event(
+                    self.hass, [loc], self._on_car_location))
 
         # A calendar as the departure source: read its upcoming events now (before
         # the first evaluation) and every 10 minutes (the entity's own attributes
@@ -1835,9 +1874,10 @@ class ChargeAssistant:
         until = (now + timedelta(minutes=mins)).replace(second=0, microsecond=0)
         planner = self._planner
         chance = getattr(planner, "usage_chance", None) or (lambda t: None)
-        if self.car_use() != usage_mode.MODE_NORMAL:
-            # Home more: the car stays home; away: it isn't driven from here.
-            # Either way only an explicit departure (below) says it's needed.
+        if self.car_use() == usage_mode.MODE_AWAY or self.home_assumed():
+            # Home more (and home today): the car stays home; away: it isn't
+            # driven from here. Either way only an explicit departure (below)
+            # says it's needed. A Home more day out uses the learned pattern.
             chance = lambda t: 1.0  # noqa: E731
         try:
             thr = float(self._opts.get(CA_SOLAR_HOME_THRESHOLD) or DEFAULT_SOLAR_HOME_THRESHOLD) / 100.0
@@ -2079,6 +2119,7 @@ class ChargeAssistant:
         if self._usage is not None and usage_mode.expired(self._usage, now):
             was = usage_mode.label({**self._usage, "until": None}, now.date())
             self._usage = None
+            self._usage_changed = now.replace(tzinfo=None).isoformat(timespec="minutes")
             _LOGGER.info("Charge Assistant: car use %s ended, back to normal", was)
             self.hass.async_create_task(self._save_balance_state())
             self.hass.async_create_task(self._send_notification("target", message_override=(
@@ -2123,6 +2164,8 @@ class ChargeAssistant:
                 f"date; it ends at {usage_mode.END_HOUR}:00 that day).")
         before = self.car_use()
         self._usage = None if state["mode"] == usage_mode.MODE_NORMAL else state
+        if state["mode"] != before:
+            self._usage_changed = dt_util.now().replace(tzinfo=None).isoformat(timespec="minutes")
         await self._save_balance_state()
         async_dispatcher_send(self.hass, self.car_use_signal())
         after = self.car_use()
@@ -2132,6 +2175,123 @@ class ChargeAssistant:
         await self._replan()
         if self._opts.get(CA_MODE) == MODE_TARGET:
             self._eval_target()
+
+    def home_assumed(self) -> bool:
+        """Home more, and the car hasn't been out or unplugged for 3 h of
+        daylight today. Solar only reaches a plugged-in car, so a day out, or
+        home but unplugged, ends the "home by day" assumption for tonight's
+        plan (it only ever adds charge; review 18 Dec 2026)."""
+        if self.car_use() != usage_mode.MODE_HOME:
+            return False
+        row_of = getattr(self._planner, "plug_row", None)
+        now = dt_util.now()
+        # Judge the day before the solar day being planned: until noon the plan
+        # is for today's sun, so yesterday (whole) decides; from noon it's for
+        # tomorrow's, so today so far. A plan made the evening after a day out
+        # then holds past midnight instead of flipping back at 00:00 and
+        # cutting a running night charge (review 18 Dec 2026).
+        if now.hour < 12:
+            day, slot = now.date() - timedelta(days=1), 48
+        else:
+            day, slot = now.date(), now.hour * 2 + (1 if now.minute >= 30 else 0)
+        row = row_of(day) if row_of is not None else None
+        return routine_watch.out_today(row, slot) < routine_watch.ASSUME_OUT_SLOTS
+
+    def _routine_zone_names(self) -> set[str]:
+        """The names a tracker shows inside the routine zones (lower case)."""
+        names = set()
+        for zid in self._opts.get(CA_ROUTINE_ZONES) or []:
+            if zid == "zone.home":
+                continue      # "home" isn't a routine place: every day would count
+            st = self.hass.states.get(zid)
+            if st is not None:
+                names.add(str(st.attributes.get("friendly_name") or st.name or "").strip().lower())
+            names.add(str(zid).split(".", 1)[-1].replace("_", " ").strip().lower())
+        names.discard("")
+        return names
+
+    @callback
+    def _on_car_location(self, event: Event) -> None:
+        new = event.data.get("new_state")
+        if new is None:
+            return
+        place = str(new.state or "").strip()
+        if place.lower() not in self._routine_zone_names():
+            return
+        today = dt_util.now().date()
+        if self._routine_visits.get(today.isoformat()) == place:
+            return
+        self._routine_visits[today.isoformat()] = place
+        cutoff = (today - timedelta(days=42)).isoformat()
+        self._routine_visits = {k: v for k, v in self._routine_visits.items() if k >= cutoff}
+        _LOGGER.info("Charge Assistant: the car is at a routine place (%s)", place)
+        self.hass.async_create_task(self._save_balance_state())
+
+    @callback
+    def _on_routine_check(self, _now=None) -> None:
+        self.hass.async_create_task(self._check_routine())
+
+    async def _check_routine(self) -> None:
+        """Suggest a Car use when the car's routine has changed (tap to switch)."""
+        if self._opts.get(CA_CAR_USE_SUGGEST) is False or self._planner is None:
+            return
+        presence = getattr(self._planner, "presence", None)
+        if presence is None:
+            return
+        days, source = presence()
+        now = dt_util.now()
+        since = None
+        if self._usage_changed:
+            try:
+                since = datetime.fromisoformat(self._usage_changed)
+            except ValueError:
+                since = None
+        asked = {}
+        for k, v in (self._use_asked or {}).items():
+            try:
+                asked[k] = datetime.fromisoformat(v)
+            except (TypeError, ValueError):
+                pass
+        mode = self.car_use()
+        res = routine_watch.suggest(mode, days, now, source, since,
+                                    visits=self._routine_visits, asked=asked)
+        if res is None:
+            return
+        kind, why = res
+        if not routine_watch.may_suggest(self._use_suggested, kind, now.date()):
+            return
+        if not self._notify_configured():
+            return   # nowhere to ask: keep the suggestion for when there is
+        self._use_suggested = {"kind": kind, "date": now.date().isoformat()}
+        self._use_asked[kind] = now.replace(tzinfo=None).isoformat(timespec="minutes")
+        self._use_pending_from = mode
+        await self._save_balance_state()
+        _LOGGER.info("Charge Assistant: suggesting car use %s (%s, from %s)", kind, why, source)
+        await self._send_notification("target", message_override=routine_watch.message(kind, why),
+                                      action_set=f"car_use:{mode}:{kind}")
+
+    @callback
+    def _on_use_action(self, event: Event) -> None:
+        """A tap on a Car use suggestion: "WB_CA_USE|<entry_id>|<mode or no>"."""
+        action = event.data.get("action")
+        if not (isinstance(action, str) and action.startswith(CA_USE_ACTION_PREFIX)):
+            return
+        parts = action[len(CA_USE_ACTION_PREFIX):].split("|")
+        if len(parts) != 3 or parts[0] != self.entry.entry_id:
+            return
+        frm, to = parts[1], parts[2]
+        if frm != self.car_use():
+            # An old notification: the mode has changed since it was made.
+            _LOGGER.info("Charge Assistant: ignored an old car use suggestion (%s -> %s)", frm, to)
+            return
+        if to in usage_mode.MODES:
+            self.hass.async_create_task(self.async_set_car_use(to))
+        else:
+            _LOGGER.info("Charge Assistant: car use suggestion dismissed")
+
+    def _notify_configured(self) -> bool:
+        raw = self._opts.get(CA_NOTIFY_SERVICE) or ""
+        return any(s.strip() and "." in s for s in str(raw).split(","))
 
     def _car_use_message(self) -> str:
         st = self.car_use_state()
@@ -2273,7 +2433,11 @@ class ChargeAssistant:
                                                   "charge_rate": self._rate_samples,
                                                   "rate_notice": self._rate_notice,
                                                   "cap_hold": self._cap_hold,
-                                                  "car_use": self._usage})
+                                                  "car_use": self._usage,
+                                                  "car_use_changed": self._usage_changed,
+                                                  "car_use_suggested": self._use_suggested,
+                                                  "routine_visits": self._routine_visits,
+                                                  "car_use_asked": self._use_asked})
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Charge Assistant: balance-state save failed: %s", err)
 
@@ -4412,6 +4576,13 @@ class ChargeAssistant:
                     data["actions"] = [
                         {"action": CA_START_ACTION, "title": "Start now"},
                         {"action": CA_SNOOZE_ACTION, "title": "Not now"},
+                    ]
+                if action_set and action_set.startswith("car_use:"):
+                    _, frm, kind = action_set.split(":", 2)
+                    base = f"{CA_USE_ACTION_PREFIX}{self.entry.entry_id}|{frm}|"
+                    data["actions"] = [
+                        {"action": base + kind, "title": "Switch"},
+                        {"action": base + "no", "title": "Not now"},
                     ]
                 if action_set in ("grace", "grace_done"):
                     # Tagged, so later replaced by "Charging now" or cleared if

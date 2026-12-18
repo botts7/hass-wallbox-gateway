@@ -270,8 +270,13 @@ def test_planner_and_calendar_are_ready_before_the_first_evaluation():
     async def _start_target():
         order.append("strategy" if ca._planner is not None else "strategy-without-planner")
     ca._start_target = _start_target
+    class _Bus:
+        def async_listen(self, *a, **k):
+            return lambda: None
+    ca.hass.bus = _Bus()
     patches = {"SolarPlanner": _Planner, "Store": _Store,
-               "async_track_time_interval": lambda *a, **k: (lambda: None)}
+               "async_track_time_interval": lambda *a, **k: (lambda: None),
+               "async_track_time_change": lambda *a, **k: (lambda: None)}
     saved = {k: getattr(CA, k) for k in patches}
     for k, v in patches.items():
         setattr(CA, k, v)
