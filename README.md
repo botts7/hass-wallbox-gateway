@@ -113,6 +113,22 @@ The integration probes `/api/health` + `/api/status` to confirm
 connectivity and pulls the charger serial number as the device's
 stable unique-id.
 
+### Heartbeat failsafe
+
+If the gateway's heartbeat failsafe is on (gateway `/config` > Heartbeat
+Failsafe, firmware with the failsafe), the integration sends the heartbeat
+for you every 20 s while Home Assistant runs. There is nothing to set up in the integration, and no
+heartbeat automation is needed. If Home Assistant stops, the heartbeats
+stop and the gateway lowers the charger to its failsafe current and leaves
+it there. Older firmware is never sent a heartbeat.
+
+To have the current put back after a trip, turn on **Put the current back
+after a failsafe trip** (Settings > Devices & services > Wallbox BLE
+Gateway > Configure > Failsafe). Home Assistant remembers the charger's
+current and sets it again once the heartbeat is back, including after a
+restart that took longer than the gateway's timeout. Leave it off if an
+automation or load balancer sets the current; it will set it again itself.
+
 ## Entities
 
 | Entity | Source | Device class |
