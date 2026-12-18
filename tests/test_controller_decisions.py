@@ -2824,14 +2824,8 @@ def _commuter_home_lately():
     for back in range(1, 40):
         d = today - timedelta(days=back)
         days[d.isoformat()] = home if d.weekday() >= 5 else out
-    n = 0
-    for back in range(1, 10):
-        d = today - timedelta(days=back)
-        if d.weekday() < 5:
-            days[d.isoformat()] = home
-            n += 1
-            if n == 2:
-                break
+    for back in range(0, 6):   # home 5 days in a row (and today so far): 3 past the usual weekend
+        days[(today - timedelta(days=back)).isoformat()] = home
     return days
 
 

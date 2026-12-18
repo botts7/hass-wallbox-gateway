@@ -8,17 +8,27 @@ presence the assistant already learns, per half hour (home_pattern rows,
   binary_sensor: any car brand or phone), else
 - the charger's own "car connected" history (plugged in = home).
 
+Each car's own pattern decides, so any job or roster fits:
+- "the day" is the 12 hours this car is usually out (learned; 07:00 to 19:00
+  until there's enough history), so night and evening shifts work too;
+- "its usual break" is how many days in a row it normally stays home (the
+  weekend, days off between shifts, a rostered off week), so any cadence
+  works without knowing weekdays;
+- "its usual departure times" are every time of day it regularly left on a
+  real trip, so rotating shifts (06:00 one week, 14:00 the next) all match.
+
 Suggestions:
-- Normal -> Home more: the last CHANGED_DAYS days that are usually out days
-  (by this user's own history for that weekday, so shift workers and
-  part-timers work too) were all spent at home.
+- Normal -> Home more: home CHANGED_DAYS days longer than its usual break
+  (whole days: work outside the usual hours is still a day out). After an
+  ask it waits REASK_EXTRA_DAYS more before asking again.
 - Home more -> Normal, the first that fits:
-  - the car went to a routine place (a zone the user picked, e.g. Work) on a
-    day after the switch: the clearest "back at work" sign;
-  - one day out that matches the old routine (left within ROUTINE_SLACK of
-    its usual time for that weekday and out most of the day); a random day
-    trip on leave doesn't match;
-  - OUT_STREAK days in a row out most of the day.
+  - the car went to a routine place (any of the zones the user picked, e.g.
+    Work or several job sites) after the switch: the clearest sign;
+  - it left at one of its usual departure times (seen on that weekday too)
+    and was out most of the next 12 hours; a day trip at another time, or a
+    weekend outing at commute time, doesn't match;
+  - OUT_STREAK days in a row out most of the day (works for a different
+    site every day).
 - Normal -> Away (location only): the car hasn't been home for AWAY_HOURS.
   Unplugged is not "away", so the plug-in history never suggests this.
 - Away -> Normal: the car was seen out after Away was set, then home again for
@@ -34,29 +44,38 @@ Pure, HA-free; charge_assistant.py does the I/O and the notification.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 SOURCE_LOCATION = "location"
 SOURCE_PLUG = "plug"
 
-DAY_FIRST, DAY_LAST = 14, 37      # 07:00 to 19:00, the part of the day that says "out"
+DAY_FIRST, DAY_LAST = 14, 37      # 07:00 to 19:00: the default "day", and daylight for home_assumed
+SPAN_SLOTS = 24                   # a learned "day" is 12 h from its first half hour
+SPAN_WEEKS = 6                    # history used to learn the span, breaks and departures
+SPAN_MIN_DAYS = 10                # days of history before learning a span
+SPAN_KEEP_DEFAULT = 0.9           # keep 07:00 to 19:00 unless another span fits clearly better
 OUT_MIN_SLOTS = 12                # 6 h out in that span = an out day
 HOME_MAX_OUT_SLOTS = 6            # at most 3 h out = a home day (errands allowed)
 MIN_KNOWN_SLOTS = 18              # enough of the span seen to judge the day
-HISTORY_WEEKS = 3                 # same weekday in the weeks before
-CHANGED_DAYS = 2                  # usual out days spent home before suggesting
+BREAK_MIN_DAYS = 14               # judged days before trusting the usual break
+BREAK_MIN_OUT_SHARE = 0.25        # a car that's rarely out has no routine to break
+CHANGED_DAYS = 3                  # home this many days past its usual break (a 4-day long weekend isn't a change)
+REASK_EXTRA_DAYS = 5              # after an ask (or a "Not now"), this many more before asking again
+DAY_SLOTS = 48                    # a day is judged over the 24 h from its span start
+DAY_HOME_MAX_OUT = 8              # at most 4 h out in those 24 h = a home day
+DAY_MIN_KNOWN = 36
 OUT_STREAK = 2                    # out days in a row before suggesting Normal again
 AWAY_HOURS = 36
 BACK_SLOTS = 4                    # 2 h home in a row after being away
 BACK_OUT_SLOTS = 24               # 12 h out (or unplugged) first: an airport drop-off isn't a trip
-DEPART_FROM = 8                   # departures counted from 04:00
-DEPART_WEEKS = 8                  # look this far back for pre-switch departures
-ROUTINE_SLACK = 2                 # left within 1 h of the usual time
-ROUTINE_OUT_SLOTS = 12            # and out at least 6 h
+DEPART_MIN_SEEN = 3               # left at about this time on 3+ trips = a usual time
+ROUTINE_SLACK = 2                 # left within 1 h of a usual time
+ROUTINE_OUT_SLOTS = 12            # and out at least 6 h of the next 12
 ASSUME_OUT_SLOTS = 6              # Home more: 3 h unplugged / out today = don't assume home
 COOLDOWN_DAYS = 3
 
 _NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_HALF = timedelta(minutes=30)
 
 
 def _row(days: dict, d: date):
@@ -64,14 +83,8 @@ def _row(days: dict, d: date):
     return row if isinstance(row, list) and len(row) == 48 else None
 
 
-def day_kind(row, upto_slot: int | None = None) -> str | None:
-    """"out", "home" or None (not enough seen) for one day's daytime span.
-    upto_slot limits today to the half hours already over."""
-    if row is None:
-        return None
-    last = DAY_LAST if upto_slot is None else min(DAY_LAST, upto_slot - 1)
-    span = [row[i] for i in range(DAY_FIRST, last + 1)]
-    known = [v for v in span if v is not None]
+def _kind(vals) -> str | None:
+    known = [v for v in vals if v is not None]
     out = sum(1 for v in known if v == 0)
     if out >= OUT_MIN_SLOTS:
         return "out"
@@ -80,89 +93,193 @@ def day_kind(row, upto_slot: int | None = None) -> str | None:
     return None
 
 
-def usually_out(days: dict, d: date) -> bool:
-    """Was this weekday mostly an out day in the HISTORY_WEEKS before?"""
-    kinds = [day_kind(_row(days, d - timedelta(weeks=w))) for w in range(1, HISTORY_WEEKS + 1)]
-    seen = [k for k in kinds if k is not None]
-    return len(seen) >= 2 and sum(1 for k in seen if k == "out") * 2 > len(seen)
-
-
-def _after(d: date, since: datetime | None) -> bool:
-    """Is the whole day after the change? (The change day itself is mixed.)"""
-    return since is None or d > since.date()
-
-
-def _home_more(days: dict, today: date, slot: int,
-               since: datetime | None = None) -> list[date] | None:
-    """The recent usual-out days spent at home, newest first, or None."""
-    found: list[date] = []
-    for back in range(0, 8):
-        d = today - timedelta(days=back)
-        if not _after(d, since):
-            if back == 0:
-                continue      # changed today: judge from the next day on
-            return None
-        if not usually_out(days, d):
-            continue
-        kind = day_kind(_row(days, d), slot if back == 0 else None)
-        if back == 0 and kind is None:
-            continue          # today isn't over enough to judge: skip, don't fail
-        if kind != "home":
-            return None       # a usual out day that was out (or unseen): no change
-        found.append(d)
-        if len(found) >= CHANGED_DAYS:
-            return found
-    return None
-
-
-def _first_out(row) -> int | None:
-    """When the car left: the first home -> out change from 04:00 to 19:00.
-    A car already out (or unplugged) at dawn has no departure: None."""
+def day_kind(row, upto_slot: int | None = None) -> str | None:
+    """"out", "home" or None (not enough seen) for one day's 07:00 to 19:00.
+    upto_slot limits today to the half hours already over."""
     if row is None:
         return None
-    for i in range(DEPART_FROM, DAY_LAST + 1):
-        if row[i] == 0 and row[i - 1] == 1:
-            return i
-    return None
-
-
-def usual_departure(days: dict, d: date, before: date | None = None) -> int | None:
-    """The slot the car usually leaves on this weekday: the median of up to
-    HISTORY_WEEKS out days, looking back DEPART_WEEKS, only from days before
-    ``before`` (the Car use change), so leave-time trips never become the
-    "usual" time. None with fewer than 2."""
-    starts = []
-    for w in range(1, DEPART_WEEKS + 1):
-        day = d - timedelta(weeks=w)
-        if before is not None and day >= before:
-            continue
-        row = _row(days, day)
-        if day_kind(row) == "out":
-            f = _first_out(row)
-            if f is not None:
-                starts.append(f)
-                if len(starts) >= HISTORY_WEEKS:
-                    break
-    if len(starts) < 2:
-        return None
-    starts.sort()
-    return starts[(len(starts) - 1) // 2]
-
-
-def routine_day(days: dict, d: date, upto_slot: int | None = None,
-                before: date | None = None) -> bool:
-    """Out most of the day, having left at about its usual (pre-switch) time
-    for that weekday."""
-    row = _row(days, d)
-    if row is None:
-        return False
-    usual = usual_departure(days, d, before)
-    first = _first_out(row)
-    if usual is None or first is None or abs(first - usual) > ROUTINE_SLACK:
-        return False
     last = DAY_LAST if upto_slot is None else min(DAY_LAST, upto_slot - 1)
-    out = sum(1 for i in range(first, last + 1) if row[i] == 0)
-    return out >= ROUTINE_OUT_SLOTS
+    return _kind([row[i] for i in range(DAY_FIRST, last + 1)])
+
+
+def _at(d: date, slot: int) -> datetime:
+    """Local start of half hour ``slot`` of day ``d`` (slot may pass 47)."""
+    return datetime.combine(d, time()) + slot * _HALF
+
+
+def _value(days: dict, t: datetime):
+    row = _row(days, t.date())
+    return row[t.hour * 2 + t.minute // 30] if row else None
+
+
+def full_kind(days: dict, d: date, first: int, upto: datetime | None = None) -> str | None:
+    """"out", "home" or None for the 24 h from the span start on ``d``.
+    The whole day counts, so work outside the usual span (a rotating or a new
+    shift) is never read as a day at home. A day still under way (cut at
+    ``upto``) reads as home on its span part alone, once enough is seen."""
+    start = _at(d, first)
+    vals = []
+    for i in range(DAY_SLOTS):
+        t = start + i * _HALF
+        if upto is not None and t + _HALF > upto:
+            break
+        vals.append(_value(days, t))
+    known = [v for v in vals if v is not None]
+    out = sum(1 for v in known if v == 0)
+    if out >= OUT_MIN_SLOTS:
+        return "out"
+    if len(vals) < DAY_SLOTS:
+        if len(known) >= MIN_KNOWN_SLOTS and out <= HOME_MAX_OUT_SLOTS:
+            return "home"
+        return None
+    if len(known) >= DAY_MIN_KNOWN and out <= DAY_HOME_MAX_OUT:
+        return "home"
+    return None
+
+
+def learn_span(days: dict, cutoff: datetime) -> int:
+    """The first half hour of the 12 h this car is usually out, from the
+    SPAN_WEEKS before ``cutoff``. 07:00 to 19:00 unless another span clearly
+    fits better (night and evening shifts), or there's too little history."""
+    end = cutoff.date()
+    first_day = end - timedelta(weeks=SPAN_WEEKS)
+    n = (end - first_day).days
+    if sum(1 for i in range(n) if _row(days, first_day + timedelta(days=i))) < SPAN_MIN_DAYS:
+        return DAY_FIRST
+    flat = []
+    for i in range(n + 1):
+        d = first_day + timedelta(days=i)
+        row = _row(days, d)
+        for s in range(48):
+            v = row[s] if row else None
+            flat.append(1 if v == 0 and _at(d, s) + _HALF <= cutoff else 0)
+    pre = [0]
+    for v in flat:
+        pre.append(pre[-1] + v)
+    scores = []
+    for first in range(48):
+        scores.append(sum(pre[k * 48 + first + SPAN_SLOTS] - pre[k * 48 + first]
+                          for k in range(n)))
+    best = max(scores)
+    if best < 3 * OUT_MIN_SLOTS or scores[DAY_FIRST] >= SPAN_KEEP_DEFAULT * best:
+        return DAY_FIRST
+    tops = [f for f in range(48) if scores[f] == best]
+    return tops[len(tops) // 2]
+
+
+def _current(now: datetime, first: int) -> date:
+    """The span-day under way (or last begun) at ``now``."""
+    d = now.date()
+    return d if _at(d, first) <= now else d - timedelta(days=1)
+
+
+def _home_run(days: dict, now: datetime, first: int,
+              since: datetime | None = None) -> list[date]:
+    """Span-days at home in a row up to now (newest first), only those that
+    began after the switch. The day under way counts once it reads as home."""
+    run: list[date] = []
+    cur = _current(now, first)
+    for back in range(0, 7 * SPAN_WEEKS):
+        d = cur - timedelta(days=back)
+        if since is not None and _at(d, first) < since:
+            break
+        k = full_kind(days, d, first, now)
+        if back == 0 and k is None:
+            continue          # the day under way isn't judged yet: skip, don't fail
+        if k != "home":
+            break
+        run.append(d)
+    return run
+
+
+def usual_break(days: dict, first: int, before: date) -> int | None:
+    """How many days in a row the car usually stays home (the second longest
+    break in the SPAN_WEEKS before ``before``, so one holiday week doesn't
+    count), or None without enough history or a routine of going out."""
+    kinds = [full_kind(days, before - timedelta(days=i), first)
+             for i in range(7 * SPAN_WEEKS, 0, -1)]
+    judged = [k for k in kinds if k is not None]
+    if len(judged) < BREAK_MIN_DAYS:
+        return None
+    if sum(1 for k in judged if k == "out") < BREAK_MIN_OUT_SHARE * len(judged):
+        return None
+    runs, cur = [], 0
+    for k in kinds:
+        if k == "home":
+            cur += 1
+        elif k == "out":
+            if cur:
+                runs.append(cur)
+            cur = 0
+        # an unseen day neither breaks nor adds to a run
+    if cur:
+        runs.append(cur)
+    runs.sort(reverse=True)
+    if not runs:
+        return 0
+    return runs[1] if len(runs) >= 3 else runs[0]
+
+
+def _home_more(days: dict, now: datetime, first: int,
+               since: datetime | None = None,
+               extra: int = 0) -> tuple[list[date], int] | None:
+    """(the home days in a row, newest first; the usual break) when the car
+    has stayed home CHANGED_DAYS (+ ``extra``) longer than its usual break,
+    else None."""
+    run = _home_run(days, now, first, since)
+    if not run:
+        return None
+    usual = usual_break(days, first, run[-1])
+    if usual is None or len(run) < usual + CHANGED_DAYS + extra:
+        return None
+    return run, usual
+
+
+def _departures(days: dict, start: datetime, end: datetime, upto: datetime):
+    """Real trips that began in [start, end): a home -> out change followed by
+    at least ROUTINE_OUT_SLOTS out in the next 12 h (counted up to ``upto``).
+    Yields the local start of the first half hour out."""
+    t = start.replace(minute=30 if start.minute >= 30 else 0, second=0, microsecond=0)
+    prev = _value(days, t - _HALF)
+    while t < end:
+        v = _value(days, t)
+        if prev == 1 and v == 0:
+            out = 0
+            for i in range(SPAN_SLOTS):
+                u = t + i * _HALF
+                if u + _HALF > upto:
+                    break
+                if _value(days, u) == 0:
+                    out += 1
+            if out >= ROUTINE_OUT_SLOTS:
+                yield t
+        prev = v
+        t += _HALF
+
+
+def _slot(t: datetime) -> int:
+    return t.hour * 2 + t.minute // 30
+
+
+def _near(a: int, b: int) -> bool:
+    d = abs(a - b) % 48
+    return min(d, 48 - d) <= ROUTINE_SLACK
+
+
+def usual_departures(days: dict, before: datetime) -> list[tuple[int, int]]:
+    """(time of day slot, weekday) of every real trip in the SPAN_WEEKS before
+    ``before`` (the Car use change), so leave-time trips never become usual."""
+    start = before - timedelta(weeks=SPAN_WEEKS)
+    return [(_slot(t), t.weekday()) for t in _departures(days, start, before, before)]
+
+
+def is_usual_time(slot: int, weekday: int, usual: list) -> bool:
+    """Left within ROUTINE_SLACK of a time it left at on DEPART_MIN_SEEN or
+    more trips (any of several shift start times counts), at least one of
+    them on this weekday (a Saturday outing at a weekday commute time isn't
+    the routine)."""
+    near = [w for s, w in usual if _near(slot, s)]
+    return len(near) >= DEPART_MIN_SEEN and weekday in near
 
 
 def out_today(row, upto_slot: int) -> int:
@@ -173,21 +290,22 @@ def out_today(row, upto_slot: int) -> int:
     return sum(1 for i in range(DAY_FIRST, last + 1) if row[i] == 0)
 
 
-def _routine_back(days: dict, today: date, slot: int, since: datetime | None,
-                  need: int = 1, before: date | None = None) -> date | None:
-    """``need`` days in a row up to today (after the switch) that looked like
-    the old routine; the newest of them, or None."""
-    found = []
-    for back in range(0, need + 1):
-        d = today - timedelta(days=back)
-        if not _after(d, since):
-            break
-        if routine_day(days, d, slot if back == 0 else None, before):
-            found.append(d)
-            if len(found) >= need:
-                return found[0]
-        elif back > 0:
-            break             # the run is broken
+def _routine_back(days: dict, now: datetime, since: datetime | None,
+                  need: int = 1, before: datetime | None = None) -> date | None:
+    """``need`` days in a row (the newest today or yesterday, all after the
+    switch) when the car left at one of its usual times for a real trip; the
+    newest of them, or None."""
+    usual = usual_departures(days, before or now)
+    if not usual:
+        return None
+    start = now - timedelta(days=need + 1)
+    if since is not None and since > start:
+        start = since
+    dates = {t.date() for t in _departures(days, start, now, now)
+             if (since is None or t >= since) and is_usual_time(_slot(t), t.weekday(), usual)}
+    for newest in (now.date(), now.date() - timedelta(days=1)):
+        if all(newest - timedelta(days=i) in dates for i in range(need)):
+            return newest
     return None
 
 
@@ -206,16 +324,23 @@ def _visit_since(visits, today: date, since: datetime | None) -> tuple[date, str
     return best
 
 
-def _out_streak(days: dict, today: date, slot: int,
+def _after(d: date, since: datetime | None) -> bool:
+    """Is the whole day after the change? (The change day itself is mixed.)"""
+    return since is None or d > since.date()
+
+
+def _out_streak(days: dict, now: datetime, first: int,
                 since: datetime | None = None) -> list[date] | None:
+    """OUT_STREAK span-days in a row out most of the span, newest first."""
     found: list[date] = []
+    cur = _current(now, first)
     for back in range(0, OUT_STREAK + 1):
-        d = today - timedelta(days=back)
-        if not _after(d, since):
+        d = cur - timedelta(days=back)
+        if since is not None and _at(d, first) < since:
             return None
-        kind = day_kind(_row(days, d), slot if back == 0 else None)
+        kind = full_kind(days, d, first, now)
         if back == 0 and kind != "out":
-            continue          # today may still be young: count from yesterday
+            continue          # the day under way may still be young: count from the one before
         if kind != "out":
             return None
         found.append(d)
@@ -282,19 +407,26 @@ def suggest(mode: str, days: dict, now: datetime, source: str,
     that suggestion was last made or dismissed; only newer evidence asks again."""
     now = now.replace(tzinfo=None)
     changed = _naive(since)
-    before = changed.date() if changed is not None else None
     asked = asked or {}
     today = now.date()
-    slot = now.hour * 2 + (1 if now.minute >= 30 else 0)
     loc = source == SOURCE_LOCATION
     if mode == "normal":
         if loc and _away_long(days, now, _later(changed, asked.get("away"))):
             return "away", f"The car hasn't been home for over {AWAY_HOURS} hours."
-        hm = _home_more(days, today, slot, _later(changed, asked.get("home")))
+        first = learn_span(days, now)
+        last_ask = _naive(asked.get("home"))
+        reasked = last_ask is not None and (changed is None or last_ask > changed)
+        hm = _home_more(days, now, first, _later(changed, last_ask),
+                        REASK_EXTRA_DAYS if reasked else 0)
         if hm:
-            when = ", ".join(_NAMES[d.weekday()] for d in reversed(hm))
-            return "home", f"The car stayed home on {when}, days it's usually out."
+            run, usual = hm
+            span = f"{_NAMES[run[-1].weekday()]} to {_NAMES[run[0].weekday()]}"
+            brk = (f"longer than its usual {usual}-day break" if usual
+                   else "and it's usually out every day")
+            return "home", f"The car has stayed home {len(run)} days in a row ({span}), {brk}."
     elif mode == "home":
+        # The old routine is the one before the switch to Home more.
+        before = changed or now
         since = _later(changed, asked.get("normal"))
         v = _visit_since(visits, today, since)
         if v:
@@ -303,13 +435,13 @@ def suggest(mode: str, days: dict, now: datetime, source: str,
         # Unplugged isn't out: from the plug-in history a day at home unplugged
         # looks like a day out, so it takes two routine-looking days in a row
         # (and no plain out streak).
-        r = _routine_back(days, today, slot, since, 1 if loc else 2, before)
+        r = _routine_back(days, now, since, 1 if loc else 2, before)
         if r:
             when = "today" if r == today else f"on {_NAMES[r.weekday()]}"
             return "normal", f"The car left at its usual time {when} and was out most of the day."
         if not loc:
             return None
-        st = _out_streak(days, today, slot, since)
+        st = _out_streak(days, now, learn_span(days, before), since)
         if st:
             when = " and ".join(_NAMES[d.weekday()] for d in reversed(st))
             return "normal", f"The car was out most of the day on {when}."
