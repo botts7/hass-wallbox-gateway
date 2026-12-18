@@ -182,6 +182,7 @@ CA_SOLAR_OUTLOOK_ENTITY = "solar_outlook_entity"   # sensor with an hourly list 
 CA_SOLAR_PRODUCTION_ENTITY = "solar_production_entity"  # energy sensor, kWh (learns the correction)
 CA_SOLAR_BASELINE_KW = "solar_baseline_kw"         # house daytime load taken off (forecast path)
 CA_SOLAR_FLOOR_PCT = "solar_floor_pct"             # always charged overnight
+CA_HOME_RESERVE = "home_reserve_pct"               # car use "home more": reserve (and floor) cap
 CA_CRITICAL_PCT = "critical_floor_pct"             # optional: below it, grid-charge to it now
 CA_TOPUP_WAIT_CHEAP = "topup_wait_cheap"           # bool: critical/floor top-ups wait for the cheap window
 CA_CAR_LOCATION_ENTITY = "car_location_entity"     # optional: device_tracker/person/binary_sensor, car home

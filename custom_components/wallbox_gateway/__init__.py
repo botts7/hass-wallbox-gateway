@@ -14,9 +14,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .api import ClientConfig, GatewayClient
 from .ca_config import sanitize_options
@@ -86,6 +88,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     assistant = ChargeAssistant(hass, entry)
     await assistant.async_start()
     hass.data[DOMAIN].setdefault("_assistants", {})[entry.entry_id] = assistant
+    # The Car use select was set up before the assistant existed: show its
+    # state now rather than at the next poll.
+    async_dispatcher_send(hass, assistant.car_use_signal())
     # Re-run setup (and thus re-read the assistant config) on options change.
     _OPTIONS_SEEN[entry.entry_id] = dict(entry.options)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -97,6 +102,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             for a in hass.data.get(DOMAIN, {}).get("_assistants", {}).values():
                 await a.async_test()
         hass.services.async_register(DOMAIN, "test_reminder", _async_test_reminder)
+
+    # One-off battery balance (manual_balance): mode tonight | now | cancel.
+    if not hass.services.has_service(DOMAIN, "balance_charge"):
+        async def _async_balance_charge(call: ServiceCall) -> None:
+            mode = call.data["mode"]
+            host = call.data.get("host")
+            for eid, a in hass.data.get(DOMAIN, {}).get("_assistants", {}).items():
+                ent = hass.config_entries.async_get_entry(eid)
+                if host and (ent is None or ent.data.get(CONF_HOST) != host):
+                    continue
+                if mode == "cancel":
+                    await a.async_cancel_balance()
+                else:
+                    await a.async_request_balance(mode)
+        hass.services.async_register(
+            DOMAIN, "balance_charge", _async_balance_charge,
+            schema=vol.Schema({
+                vol.Required("mode"): vol.In(["tonight", "now", "cancel"]),
+                vol.Optional("host"): str,
+            }),
+        )
+
+    # Car use (usage_mode): normal | home | away, optionally until a date.
+    if not hass.services.has_service(DOMAIN, "set_car_use"):
+        async def _async_set_car_use(call: ServiceCall) -> None:
+            host = call.data.get("host")
+            until = call.data.get("until")
+            for eid, a in hass.data.get(DOMAIN, {}).get("_assistants", {}).items():
+                ent = hass.config_entries.async_get_entry(eid)
+                if host and (ent is None or ent.data.get(CONF_HOST) != host):
+                    continue
+                await a.async_set_car_use(call.data["mode"], str(until) if until else None)
+        hass.services.async_register(
+            DOMAIN, "set_car_use", _async_set_car_use,
+            schema=vol.Schema({
+                vol.Required("mode"): vol.In(["normal", "home", "away"]),
+                vol.Optional("until"): vol.Any(None, cv.date),
+                vol.Optional("host"): str,
+            }),
+        )
 
     # Charge-schedule create/update/delete services (idempotent).
     async_setup_schedule_services(hass)

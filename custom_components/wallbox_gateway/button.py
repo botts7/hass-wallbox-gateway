@@ -5,6 +5,9 @@ Buttons:
   - resume_schedule  (clears the manual-override flag; schedule/Eco resume)
   - reboot_charger   (reboots the charger via BAPI over BLE)
   - reboot_gateway   (reboots the ESP32 gateway itself)
+  - balance_tonight  (one-off battery balance: cheap window, then until done)
+  - balance_now      (one-off battery balance, starting now)
+  - balance_cancel   (cancel a requested balance)
 
 reboot_gateway posts to the firmware's auth-only POST /api/reboot_gateway
 (added in fw v3.2 beta.8). That endpoint deliberately skips CSRF — Basic
@@ -42,7 +45,32 @@ async def async_setup_entry(
         ResumeSchedule(coordinator),
         RebootCharger(coordinator),
         RebootGateway(coordinator),
+        BalanceButton(coordinator, "balance_tonight", "Balance tonight", "mdi:battery-sync"),
+        BalanceButton(coordinator, "balance_now", "Balance now", "mdi:battery-charging-100"),
+        BalanceButton(coordinator, "balance_cancel", "Cancel balance", "mdi:battery-remove"),
     ])
+
+
+class BalanceButton(GatewayEntity, ButtonEntity):
+    """One-off battery balance through the Charge Assistant (manual_balance):
+    "tonight" charges in the cheap window and keeps going until the balance
+    target, "now" starts straight away, "cancel" drops the request."""
+
+    def __init__(self, coordinator: GatewayCoordinator, key: str, name: str, icon: str) -> None:
+        self.entity_description = ButtonEntityDescription(
+            key=key, translation_key=key, name=name, icon=icon)
+        super().__init__(coordinator, key)
+        self._key = key
+
+    async def async_press(self) -> None:
+        assistant = (self.hass.data.get(DOMAIN, {}).get("_assistants", {})
+                     .get(self.coordinator.entry.entry_id))
+        if assistant is None:
+            return
+        if self._key == "balance_cancel":
+            await assistant.async_cancel_balance()
+        else:
+            await assistant.async_request_balance(self._key.split("_", 1)[1])
 
 
 class RefreshNow(GatewayEntity, ButtonEntity):

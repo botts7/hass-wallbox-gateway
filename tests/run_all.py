@@ -33,6 +33,9 @@ MODULES = [
     "test_current_limits",         # charger current ceiling (US 40/48 A, #39)
     "test_night_skip",             # skip the overnight grid charge on chosen nights
     "test_solar_cap",              # stop free solar past a cap (hand back to solar)
+    "test_power_split",            # live solar / grid charging split (fw discussion #10)
+    "test_manual_balance",         # one-off balance request (Balance tonight / now)
+    "test_usage_mode",             # car use: normal / home more / away
     "test_floor_guard",            # keep the car at or above the floor at any time
     "test_start_watch",            # start watcher: never interrupt the handshake (28 Oct)
     "test_solar_plan",             # plan around tomorrow's solar (pure modules)

@@ -1,7 +1,9 @@
 """Select platform for the Wallbox Gateway integration.
 
-One select in v0.2:
+Selects:
   - eco_smart_mode  (Disabled / Full Green / Eco Smart)
+  - car_use         (Normal / Home more / Away), the Charge Assistant's
+                    car-use mode (usage_mode.py); held by the assistant
 
 The s_ecos BAPI shape is the {ese, esm, esp} object the dashboard
 writes — we preserve the prior esp (solar power target %) when toggling
@@ -17,6 +19,7 @@ from typing import Any
 from homeassistant.components.select import SelectEntity, SelectEntityDescription
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import ECO_MODE_TO_INT, ECO_MODES, DOMAIN
@@ -30,7 +33,7 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: GatewayCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([EcoSmartMode(coordinator)])
+    async_add_entities([EcoSmartMode(coordinator), CarUse(coordinator)])
 
 
 class EcoSmartMode(GatewayEntity, SelectEntity):
@@ -77,3 +80,60 @@ class EcoSmartMode(GatewayEntity, SelectEntity):
             "s_ecos", par=json.dumps(payload), wait_ms=8000
         )
         await self.coordinator.async_request_refresh()
+
+
+class CarUse(GatewayEntity, SelectEntity):
+    """How the car is being used right now (Charge Assistant, usage_mode.py).
+    Normal, Home more (leave, working from home) or Away (parked up). The
+    assistant holds the state; this mirrors it and sets it."""
+
+    entity_description = SelectEntityDescription(
+        key="car_use",
+        translation_key="car_use",
+        name="Car use",
+        icon="mdi:car-clock",
+        options=["normal", "home", "away"],
+    )
+    _attr_options = ["normal", "home", "away"]
+
+    def __init__(self, coordinator: GatewayCoordinator) -> None:
+        super().__init__(coordinator, "car_use")
+
+    def _assistant(self):
+        return (self.hass.data.get(DOMAIN, {}).get("_assistants", {})
+                .get(self.coordinator.entry.entry_id)) if self.hass else None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # The platform is set up before the assistant exists, so listen by the
+        # signal name (ChargeAssistant.car_use_signal), not via the assistant.
+        self.async_on_remove(async_dispatcher_connect(
+            self.hass, f"{DOMAIN}_car_use_{self.coordinator.entry.entry_id}",
+            self.async_write_ha_state))
+
+    @property
+    def available(self) -> bool:
+        # Lives in HA, not on the gateway: usable while the gateway is offline.
+        return self._assistant() is not None
+
+    @property
+    def current_option(self) -> str | None:
+        a = self._assistant()
+        return a.car_use() if a is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        a = self._assistant()
+        if a is None:
+            return {}
+        st = a.car_use_state()
+        return {"until": st["until"], "label": st["label"]}
+
+    async def async_select_option(self, option: str) -> None:
+        a = self._assistant()
+        if a is None:
+            return
+        if option == a.car_use():
+            return   # re-picking the current mode keeps its "until" date
+        await a.async_set_car_use(option)
+        self.async_write_ha_state()

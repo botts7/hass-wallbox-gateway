@@ -490,6 +490,43 @@ def test_tiny_solar_reads_under_1_kwh():
     assert "about 4 kWh" in OP.explain(p, 57, 82, 50)
 
 
+def _wording_plan(home_hours):
+    """34 kWh of spare solar 6:00 to 17:00; the car is home in home_hours."""
+    d = date(2026, 12, 11)
+    spare = {_t(d, h): (0.4 if h == 6 else 3.0) for h in range(6, 18)}
+    return OP.plan(soc=79, target_pct=88, floor_pct=50, battery_kwh=82.56, efficiency=0.9,
+                   spare_by_hour=spare, threshold=0.6, charger_kw=7.0,
+                   home_chance=lambda h: 1.0 if h.hour in home_hours else 0.1)
+
+
+@case
+def test_wording_names_the_usual_leave_time():
+    """10 Dec 2026: "about 1 kWh from solar if the car is home" on a 34 kWh
+    day read as odd; the car just leaves at 8."""
+    p = _wording_plan({6, 7})
+    assert "Tomorrow only about 3 kWh from solar, before the car usually leaves at 08:00." in p.reason, p.reason
+    assert "if the car is home" not in p.reason
+
+
+@case
+def test_wording_home_all_day_and_back_later():
+    p = _wording_plan(set(range(6, 18)))
+    assert p.reason.endswith("from solar while the car is home."), p.reason
+    p = _wording_plan({6, 7, 16, 17})
+    assert "(it's usually away from 08:00)" in p.reason, p.reason
+
+
+@case
+def test_wording_away_all_day_and_unknown_pattern():
+    p = _wording_plan(set())
+    assert "No solar counted for tomorrow (the car is usually away while the sun is up)." in p.reason, p.reason
+    d = date(2026, 12, 11)
+    p = OP.plan(soc=79, target_pct=88, floor_pct=50, battery_kwh=82.56, efficiency=0.9,
+                spare_by_hour={_t(d, 9): 3.0}, threshold=0.6,
+                charger_kw=7.0, home_chance=lambda h: None)
+    assert "(not sunny enough)" in p.reason and "leaves" not in p.reason, p.reason
+
+
 @case
 def test_solar_left_today_from_now():
     d = date(2026, 11, 22)

@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import GatewayAuthError, GatewayClient
 from .next_charge import compute_next_charge, plug_reminder_due
+from . import power_split
 from .resilience import (
     OnceSeen,
     cycles_for,
@@ -552,10 +553,17 @@ def _parse_lse(raw: Any, prior: dict[str, Any] | None) -> dict[str, Any] | None:
     def _num(v: Any) -> float | None:
         return float(v) if isinstance(v, (int, float)) else None
 
+    surplus_kw = _num(af.get("surplus_power"))
+    # Live solar / grid split of the car's draw, from the same r_lse frame
+    # (fw discussion #10). Computed here, not read from the gateway's added
+    # fields, so it works on older firmware too.
+    solar_kw, grid_kw = power_split.split_kw(_num(r.get("charging_power")), surplus_kw)
     return {
         "green_energy_kwh": _num(r.get("green_energy")),
         "grid_energy_kwh": _num(r.get("grid_energy")),
-        "surplus_power_kw": _num(af.get("surplus_power")),
+        "surplus_power_kw": surplus_kw,
+        "solar_charging_kw": solar_kw,
+        "grid_charging_kw": grid_kw,
         "active_feature": int(af["feature"]) if isinstance(af.get("feature"), (int, float)) else None,
         "control_mode": int(r["control_mode"]) if isinstance(r.get("control_mode"), (int, float)) else None,
     }

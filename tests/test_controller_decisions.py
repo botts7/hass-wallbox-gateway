@@ -2448,6 +2448,360 @@ def test_resume_specific_mode_noop_without_eco_support():
     assert rec == [], f"no native eco → nothing to restore, got {rec}"
 
 
+
+# ── one-off battery balance (Balance tonight / now, manual_balance) ──
+def _balance_ca(soc, mode, charging=False, window_now=False):
+    """Target mode at 80 %, skip nights above 70 %, periodic balance OFF, and a
+    cheap window that does (window_now) or doesn't contain the test clock."""
+    now = dt_util.now()
+    if window_now:
+        start, end = now - timedelta(hours=1), now + timedelta(hours=2)
+    else:
+        start, end = now + timedelta(hours=2), now + timedelta(hours=3)
+    opts = {C.CA_MODE: C.MODE_TARGET, C.CA_SOC_ENTITY: "sensor.soc", C.CA_TARGET_PCT: 80,
+            C.CA_TARGET_AUTOSTART: True, C.CA_WINDOW_ENABLED: True,
+            C.CA_WINDOW_START: start.strftime("%H:%M"), C.CA_WINDOW_END: end.strftime("%H:%M"),
+            C.CA_SKIP_NIGHT_ABOVE: 70, C.CA_WINDOW_EDGE_MARGIN: 0}
+    ca, calls = build(opts, {"sensor.soc": FakeState(str(soc))})
+    ca._is_charging = lambda: charging
+    if mode:
+        ca._manual_balance = {"mode": mode, "requested": now.date().isoformat()}
+    return ca, calls
+
+
+@case
+def test_balance_request_lifts_tonight_to_100_even_with_balance_off():
+    ca, _ = _balance_ca(57, "tonight")
+    target, source = ca._resolve_target(plan=False)
+    assert (target, source) == (100.0, "balance"), (target, source)
+    # Without the request the night-skip / 80 % rules apply as before.
+    ca, _ = _balance_ca(57, None)
+    assert ca._resolve_target(plan=False)[1] != "balance"
+
+
+@case
+def test_balance_now_starts_outside_the_window():
+    ca, calls = _balance_ca(57, "now")
+    d = ca._window_decision(57, 100)
+    assert d["allow_charge"] and d["reason"] == "balance_now", d
+    ca._eval_target()
+    assert calls == [True], calls
+
+
+@case
+def test_balance_tonight_waits_for_the_window_then_runs_past_it():
+    ca, calls = _balance_ca(57, "tonight")
+    ca._eval_target()
+    assert calls == [], f"must not start before the cheap window: {calls}"
+    # Already charging (started in the window) and now past it: keep going.
+    ca, calls = _balance_ca(90, "tonight", charging=True)
+    ca._we_started = True
+    d = ca._window_decision(90, 100)
+    assert d["allow_charge"] and d["reason"] == "overrun_to_target", d
+    ca._eval_target()
+    assert calls == [], f"must not stop a balance past the window: {calls}"
+
+
+@case
+def test_balance_tonight_starts_in_the_window():
+    ca, calls = _balance_ca(57, "tonight", window_now=True)
+    ca._eval_target()
+    assert calls == [True], calls
+
+
+@case
+def test_balance_request_completes_and_records_the_balance():
+    ca, _ = _balance_ca(100, "tonight")
+    ca._note_balance_reached(100.0)
+    assert ca._manual_balance is None
+    assert ca._last_balance == dt_util.now().date().isoformat()
+    ca, _ = _balance_ca(99, "tonight")
+    ca._note_balance_reached(99.0)
+    assert ca._manual_balance is not None, "99 % is not a balance"
+
+
+@case
+def test_balance_request_expires():
+    ca, _ = _balance_ca(57, None)
+    old = (dt_util.now() - timedelta(days=3)).date().isoformat()
+    ca._manual_balance = {"mode": "tonight", "requested": old}
+    assert not ca._manual_balance_active() and ca._manual_balance is None
+    assert ca._resolve_target(plan=False)[1] != "balance"
+
+
+class _FakeStore:
+    def __init__(self, data):
+        self.data, self.saved = data, []
+    async def async_load(self):
+        return self.data
+    async def async_save(self, d):
+        self.saved.append(d); self.data = d
+
+
+@case
+def test_stale_copy_cannot_roll_back_a_finished_balance():
+    import asyncio
+    # The store already says: balanced on the 9th, no request pending.
+    store = _FakeStore({"last_balance": "2026-12-09", "manual_balance": None})
+    ca, _ = _balance_ca(77, None)
+    ca._balance_store = store
+    ca._last_balance = "2026-11-14"
+    ca._manual_balance = {"mode": "tonight", "requested": "2026-12-08"}
+    asyncio.run(ca._save_balance_state())
+    assert store.data["last_balance"] == "2026-12-09", store.data
+    assert store.data["manual_balance"] is None, store.data
+    assert ca._manual_balance is None   # in memory too, so tonight isn't a balance night
+
+
+@case
+def test_stopped_copy_never_writes():
+    import asyncio
+    store = _FakeStore({"last_balance": "2026-12-09"})
+    ca, _ = _balance_ca(77, None)
+    ca._balance_store = store
+    ca._stopped = True
+    asyncio.run(ca._save_balance_state())
+    assert store.saved == []
+
+
+@case
+def test_car_finished_balance_is_forgotten_so_solar_is_not_stopped():
+    """10 to 11 Dec 2026: the balance reached 100% and the car stopped itself,
+    so our stop never ran and the charge stayed 'ours'. Next day Eco-Smart
+    started a solar charge and the cheap-window rule stopped it twice."""
+    ca, calls = _balance_ca(100, None)
+    ca._we_started = True
+    ca._target_pct = lambda: 100.0
+    ca._eval_target()                       # not charging, at target: forget it
+    assert not ca._we_started and calls == [], calls
+    # Next day, outside the window: the charger's own solar charge runs.
+    ca._target_pct = lambda: 86.0
+    ca._read_float = lambda eid: 77.0
+    ca._is_charging = lambda: True
+    ca._eval_target()
+    assert calls == [], f"a charge we didn't start must not be stopped: {calls}"
+
+
+@case
+def test_unplug_forgets_our_charge():
+    ca, calls = _balance_ca(60, None)
+    ca._we_started = True
+    ca._plugged_in = lambda: False
+    ca._eval_target()
+    assert not ca._we_started
+
+
+@case
+def test_our_paused_charge_below_target_is_still_ours():
+    """The car pausing mid-charge (below target, still plugged) is not the end."""
+    ca, _ = _balance_ca(60, None)
+    ca._we_started = True
+    ca._target_pct = lambda: 86.0
+    ca._eval_target()
+    assert ca._we_started
+
+
+@case
+def test_solar_cap_hold_is_saved_and_restored():
+    """12 Dec 2026: HA restarted while holding at the 90% cap; the hold was
+    only in memory, so nothing handed back to solar afterwards."""
+    import asyncio
+    store = _FakeStore({})
+    ca, _ = _cap_ca(91)
+    ca._balance_store = store
+    ca._eval_target()                       # charger's own solar at the cap: pause + hold
+    assert ca._cap_hold
+    asyncio.run(asyncio.sleep(0))
+    asyncio.run(ca._save_balance_state())
+    assert store.data.get("cap_hold") is True, store.data
+
+
+@case
+def test_floor_start_survives_the_gap_before_the_charger_reports_charging():
+    """15 Dec 2026 18:38: the floor countdown fired and sent the start, a tick
+    ran before the charger reported charging and dropped the floor flag, and
+    the next tick's window rule stopped our floor charge at 18:39."""
+    ca, calls = _floor_ca(48)
+    ca._floor_charging, ca._floor_charge_to = True, 50.0
+    ca._we_started = True
+    ca._grace_pending = None
+    ca._starting = {"reason": "below the 50% floor", "target": 50.0, "check": 0,
+                    "reasserted": False}
+    ca._eval_target()                         # gap: start sent, not charging yet
+    assert ca._floor_charging, "the floor start was forgotten mid-start"
+    ca._is_charging = lambda: True            # the charger now reports charging
+    ca._eval_target()
+    assert False not in calls, f"our floor charge was stopped: {calls}"
+
+
+@case
+def test_stop_long_after_the_window_does_not_say_it_just_ended():
+    ca, _ = _balance_ca(48, None)              # window 2-3 h from now: long ended
+    msg = ca._window_end_message(48, 78)
+    assert msg.startswith("Stopped a charge outside your cheap window at 48%"), msg
+    assert "Cheap window ended" not in msg
+
+
+# ── car use: normal / home more / away (usage_mode) ──────────────────
+def _use_ca(soc, use, **extra):
+    """Target mode, commute on (reserve 60, margin 5, 20 %/day use), window
+    not containing the clock, no night skip."""
+    ca, calls = _balance_ca(soc, None)
+    ca._opts.pop(C.CA_SKIP_NIGHT_ABOVE, None)
+    ca._opts.update({C.CA_COMMUTE_ENABLED: True, C.CA_COMMUTE_RESERVE: 60,
+                     C.CA_COMMUTE_MARGIN: 5, C.CA_TARGET_PCT: 100, **extra})
+    ca._daily_use_pct = lambda car: 20.0
+    ca._usage = None if use == "normal" else {"mode": use, "until": None}
+    return ca, calls
+
+
+@case
+def test_car_use_home_lowers_the_commute_reserve():
+    ca, _ = _use_ca(50, "normal")
+    assert ca._resolve_target(plan=False) == (85.0, "commute")
+    ca, _ = _use_ca(50, "home")
+    assert ca._resolve_target(plan=False) == (55.0, "commute")       # 30 + 20 + 5
+    ca, _ = _use_ca(50, "home", **{C.CA_HOME_RESERVE: 40})
+    assert ca._resolve_target(plan=False) == (65.0, "commute")
+
+
+@case
+def test_car_use_away_holds_the_car_where_it_is_and_never_starts():
+    ca, calls = _use_ca(60, "away")
+    assert ca._resolve_target(plan=False) == (60.0, "away")
+    ca._eval_target()
+    assert calls == [], calls
+    ca, _ = _use_ca(90, "away")                                       # above target: unchanged
+    assert ca._resolve_target(plan=False) == (85.0, "commute")
+
+
+@case
+def test_car_use_away_skips_the_periodic_balance_but_not_a_requested_one():
+    ca, _ = _use_ca(25, "away", **{C.CA_BALANCE_ENABLED: True, C.CA_BALANCE_TARGET_PCT: 100})
+    ca._last_balance = "2026-01-01"
+    assert not ca._balance_night(ca._active_car())
+    assert ca._resolve_target(plan=False)[1] == "away"
+    ca._manual_balance = {"mode": "tonight", "requested": dt_util.now().date().isoformat()}
+    assert ca._resolve_target(plan=False) == (100.0, "balance")
+
+
+@case
+def test_car_use_away_drops_the_floor_but_keeps_the_critical_level():
+    ca, calls = _floor_ca(40)
+    ca._usage = {"mode": "away", "until": None}
+    ca._eval_target()
+    assert calls == [] and not ca._floor_charging, calls
+    ca, calls = _floor_ca(20)
+    ca._opts[C.CA_CRITICAL_PCT] = 25
+    ca._usage = {"mode": "away", "until": None}
+    ca._eval_target()
+    assert calls == [True] and ca._floor_charge_to == 25.0, (calls, ca._floor_charge_to)
+
+
+@case
+def test_car_use_home_caps_the_floor_at_the_home_reserve():
+    ca, calls = _floor_ca(40)
+    ca._usage = {"mode": "home", "until": None}
+    ca._eval_target()
+    assert calls == [] and not ca._floor_charging, calls             # 40 >= 30
+    ca, calls = _floor_ca(25)
+    ca._usage = {"mode": "home", "until": None}
+    ca._eval_target()
+    assert calls == [True] and ca._floor_charge_to == 30.0, (calls, ca._floor_charge_to)
+
+
+@case
+def test_car_use_ends_after_its_until_day():
+    sent = []
+    orig = ca_mod.async_dispatcher_send
+    ca_mod.async_dispatcher_send = lambda hass, sig: sent.append(sig)
+    try:
+        ca, _ = _use_ca(50, "home")
+        yesterday = (dt_util.now().date() - timedelta(days=1)).isoformat()
+        ca._usage = {"mode": "home", "until": yesterday}
+        assert ca.car_use() == "normal" and ca._usage is None
+        assert sent == ["wallbox_gateway_car_use_e1"], sent
+        ca._usage = {"mode": "home", "until": (dt_util.now().date() + timedelta(days=1)).isoformat()}
+        assert ca.car_use() == "home"                                  # tomorrow: still on
+    finally:
+        ca_mod.async_dispatcher_send = orig
+
+
+@case
+def test_car_use_away_keeps_plug_in_reminders_quiet():
+    import asyncio
+    ca, _ = _use_ca(50, "away")
+    ca._rem = None     # a reminder that got past the guard would fail on this
+    ca._last_result = "untouched"
+    asyncio.run(ca._send_notification("nightly"))
+    assert ca._last_result == "untouched"
+
+
+
+@case
+def test_car_use_home_counts_the_car_home_by_day_in_the_solar_plan():
+    from wallbox_gateway.solar_planner import SolarPlanner
+    ca, _ = _use_ca(50, "home", **{C.CA_SOLAR_FLOOR_PCT: 50})
+    p = object.__new__(SolarPlanner)
+    p._ca, p._home, p._opts = ca, {}, (lambda: ca._opts)
+    noon = dt_util.now().replace(hour=12, minute=0)
+    assert p._home_chance(noon.date(), 14)(noon) == 1.0
+    assert p._floor_pct() == 30.0
+    ca._usage = None
+    assert p._home_chance(noon.date(), 14)(noon) is None     # no history yet
+    assert p._floor_pct() == 50
+
+
+
+@case
+def test_car_use_away_never_stops_a_charge_it_did_not_start():
+    stops = []
+    ca, _ = _use_ca(60, "away")
+    ca._finish_charge = lambda soc, target: stops.append((soc, target))
+    ca._is_charging = lambda: True          # free solar / the user's own charge
+    ca._we_started = False
+    ca._eval_target()
+    assert stops == [], stops
+    ca, _ = _use_ca(60, "normal", **{C.CA_TARGET_PCT: 55, C.CA_COMMUTE_ENABLED: False})
+    ca._finish_charge = lambda soc, target: stops.append((soc, target))
+    ca._is_charging = lambda: True          # normal hard cap still stops it
+    ca._we_started = False
+    ca._eval_target()
+    assert stops == [(60.0, 55.0)], stops
+
+
+@case
+def test_car_use_home_or_away_lets_a_topup_wait_for_the_cheap_window():
+    class _Learned:
+        def mode(self):
+            return "on"
+        def night_target(self, r):
+            return r
+        def usage_chance(self, t):
+            return 0.0                       # learned: commuter, out every morning
+    ca, _ = _use_ca(40, "normal", **{C.CA_TOPUP_WAIT_CHEAP: True, C.CA_WINDOW_ENABLED: True})
+    ca._planner = _Learned()
+    ca._mins_to_window = lambda: 300
+    assert not ca._topup_waits_for_window()
+    for use in ("home", "away"):
+        ca._usage = {"mode": use, "until": None}
+        ca._topup_wait_noted = None
+        assert ca._topup_waits_for_window(), use
+
+
+@case
+def test_car_use_past_until_is_a_validation_error():
+    import asyncio
+    from homeassistant.exceptions import ServiceValidationError
+    ca, _ = _use_ca(50, "normal")
+    try:
+        asyncio.run(ca.async_set_car_use("home", "2020-01-01"))
+    except ServiceValidationError:
+        pass
+    else:
+        raise AssertionError("a past until date was accepted")
+
+
 def main():
     if not _HA_OK:
         return

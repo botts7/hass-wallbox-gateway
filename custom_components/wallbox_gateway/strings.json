@@ -451,6 +451,12 @@
       "surplus_power": {
         "name": "Solar surplus power"
       },
+      "solar_charging_power": {
+        "name": "Solar charging power"
+      },
+      "grid_charging_power": {
+        "name": "Grid charging power"
+      },
       "active_feature": {
         "name": "Active feature"
       },
@@ -515,6 +521,14 @@
           "full_green": "Full Green",
           "eco_smart": "Eco Smart"
         }
+      },
+      "car_use": {
+        "name": "Car use",
+        "state": {
+          "normal": "Normal",
+          "home": "Home more",
+          "away": "Away"
+        }
       }
     },
     "button": {
@@ -529,6 +543,15 @@
       },
       "reboot_gateway": {
         "name": "Reboot gateway"
+      },
+      "balance_tonight": {
+        "name": "Balance tonight"
+      },
+      "balance_now": {
+        "name": "Balance now"
+      },
+      "balance_cancel": {
+        "name": "Cancel balance"
       }
     },
     "update": {

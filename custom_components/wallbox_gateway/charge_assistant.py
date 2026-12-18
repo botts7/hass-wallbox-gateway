@@ -32,7 +32,9 @@ from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.sun import is_up as sun_is_up
 from homeassistant.helpers.event import (
@@ -161,6 +163,7 @@ from .const import (
     MODE_TARGET,
     CA_WINDOW_ENABLED,
     CA_SOLAR_FLOOR_PCT,
+    CA_HOME_RESERVE,
     DEFAULT_SOLAR_FLOOR_PCT,
     SOLAR_PLAN_ON,
     CA_WINDOW_START,
@@ -182,6 +185,8 @@ from .const import (
     CA_HOME_ENTITY,
 )
 from . import balance_schedule
+from . import manual_balance
+from . import usage_mode
 from . import car_use
 from . import charge_rate
 from . import notify_payload
@@ -397,6 +402,8 @@ class ChargeAssistant:
         self._we_started = False
         # Holding a solar charge paused at the solar cap (solar_cap.py).
         self._cap_hold = False
+        # Car use (usage_mode.py): {"mode", "until"} or None (= normal).
+        self._usage: dict | None = None
         # A grid charge to the floor outside the cheap window (floor_guard.py).
         self._floor_charging = False
         self._floor_charge_to: float | None = None   # where a running floor charge stops
@@ -462,6 +469,9 @@ class ChargeAssistant:
         # last overdue reminder date (balance_schedule.py). Persisted in the Store.
         self._balance_cycle: dict | None = None
         self._balance_reminded: str | None = None
+        # A one-off balance the user asked for ("Balance tonight" / "Balance
+        # now", manual_balance.py). Persisted in the Store with the rest.
+        self._manual_balance: dict | None = None
         # Created lazily in async_start (Store needs a fully-initialised hass).
         self._balance_store: Store | None = None
         # The charger's full-speed power, learned from its readings (charge_rate.py).
@@ -562,7 +572,16 @@ class ChargeAssistant:
             self._last_balance = (data or {}).get("last_balance")
             self._balance_cycle = (data or {}).get("balance_cycle")
             self._balance_reminded = (data or {}).get("balance_reminded")
+            self._manual_balance = (data or {}).get("manual_balance")
+            # A request made on or before the last balance is already done.
+            self._last_balance, self._manual_balance = manual_balance.reconcile(
+                None, self._last_balance, self._manual_balance)
+            self._stopped = False
             self._rate_notice = bool((data or {}).get("rate_notice"))
+            # The pause at the solar cap survives a restart, or nothing would
+            # hand back to solar once the car drops below the cap (12 Dec 2026).
+            self._cap_hold = bool((data or {}).get("cap_hold"))
+            self._usage = (data or {}).get("car_use")
             self._restored_own = (data or {}).get("own_charge")
             self._rate_samples = list((data or {}).get("charge_rate") or [])
             # Samples saved before the full-offer flag existed: night-time ones
@@ -954,6 +973,7 @@ class ChargeAssistant:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        self._stopped = True   # no more Store writes from this copy
         if self._planner is not None:
             await self._planner.async_stop()
             self._planner = None
@@ -1204,6 +1224,15 @@ class ChargeAssistant:
             return
         target = self._target_pct()
         charging = self._is_charging()
+        # Our charge can end without our own stop: the car stops itself at its
+        # limit (10 Dec 2026: the balance reached 100% and the car stopped), or
+        # it's unplugged. Forget it then, or the next charge the charger starts
+        # by itself (Eco-Smart solar, 11 Dec) is taken for ours and stopped by
+        # the cheap-window rule.
+        if self._we_started and not charging and (
+                self._plugged_in() is False or soc >= target):
+            self._forget_own_charge(
+                "car unplugged" if self._plugged_in() is False else "reached target")
         if self._eval_solar_cap(soc, charging):
             return
         if self._eval_floor(soc, charging):
@@ -1216,7 +1245,11 @@ class ChargeAssistant:
             self._cost_warned = False
             self._cancel_grace("target reached")
             self._note_balance_reached(soc)
-            if charging and (self._we_started or not self._handback_solar()):
+            # Car use "away" holds the target at the car's own level, so it
+            # mustn't act as a hard cap: free solar or the user's own charge
+            # keeps going (review 18 Dec 2026).
+            hard_cap = not self._handback_solar() and self.car_use() != usage_mode.MODE_AWAY
+            if charging and (self._we_started or hard_cap):
                 # Default (hard cap): stop ANY charge at/above target. Hand-back
                 # mode: the target is just the overnight grid floor, so only stop
                 # OUR OWN top-up — never a native solar charge filling past it for
@@ -1268,7 +1301,15 @@ class ChargeAssistant:
     def _window_end_message(self, soc: float, target: float) -> str:
         """Window-end note. A sleeping car stops reporting its battery while it
         charges (29 Oct: stuck at 67% from 04:42, really ~77% at 06:00), so an
-        old reading is reported as old, not as where the charge ended."""
+        old reading is reported as old, not as where the charge ended. A stop
+        well after the window end (an evening start) doesn't claim the window
+        just ended (15 Dec 2026: "Cheap window ended" at 18:42)."""
+        end = charge_window.to_minutes(self._window_edges()[1])
+        now_l = dt_util.now()
+        since_end = ((now_l.hour * 60 + now_l.minute) - end) % (24 * 60) if end is not None else 0
+        if since_end > 15:
+            return (f"Stopped a charge outside your cheap window at {soc:.0f}% "
+                    f"(target {target:.0f}%). It'll charge in the window instead.")
         age = self._soc_age_min()
         if age is not None and age > _SOC_STALE_MIN:
             return (f"Cheap window ended, charging stopped. The car last reported "
@@ -1302,15 +1343,17 @@ class ChargeAssistant:
             self._maybe_cost_warn(decision, target)
             return
         # Idle and allowed — decide whether it's time to start.
-        if not (self._opts.get(CA_TARGET_AUTOSTART) or self._departure_active()):
+        manual = self._manual_balance_active()
+        if not (self._opts.get(CA_TARGET_AUTOSTART) or self._departure_active() or manual):
             return  # manual target mode: never auto-start
         # Anti-flap: after reaching target this session, wait for a real drop.
         margin = _TARGET_DEADBAND if self._reached_target else _INITIAL_START_MARGIN
         if soc > target - margin:
             return
-        if self._price_blocks() and decision.get("reason") != "prestart_for_departure":
+        if (self._price_blocks() and decision.get("reason") != "prestart_for_departure"
+                and not manual):
             self._note_standby(None)
-            return  # above the hard price cap — wait (a departure pre-start wins)
+            return  # above the hard price cap — wait (a departure pre-start / requested balance wins)
         if not self._window_jit_should_start(soc, target, decision):
             return  # in-window but not yet late enough to finish by the window end
         self._maybe_cost_warn(decision, target)
@@ -1605,9 +1648,12 @@ class ChargeAssistant:
         """The active car's numbers for the solar planner: SOC, the target before
         the planner's own adjustment, and battery size."""
         car = self._active_car()
+        target, source = self._resolve_target(plan=False)
         return {
             "soc": self._read_float(self._cg(car, CA_SOC_ENTITY)),
-            "target_pct": self._resolve_target(plan=False)[0],
+            "target_pct": target,
+            # balance / trip nights are never trimmed for solar (_resolve_target)
+            "source": source,
             "battery_kwh": self._read_float_cg(car, CA_BATTERY_KWH),
         }
 
@@ -1654,7 +1700,7 @@ class ChargeAssistant:
         # Periodic battery-balance: on a due night lift the target to the balance
         # % (full charge for LFP cell rebalancing). Never while the plugged car's
         # identity is still a guess — don't force a full charge on the wrong car.
-        if not self._uncertain() and self._balance_night(car):
+        if (self._manual_balance_active() or not self._uncertain()) and self._balance_night(car):
             bt = self._balance_target()
             if bt > base:
                 base, source = bt, "balance"
@@ -1669,6 +1715,12 @@ class ChargeAssistant:
                     soc, self._opts.get(CA_SKIP_NIGHT_ABOVE),
                     self._opts.get(CA_SKIP_NIGHT_DAYS), dt_util.now())):
             base, source = soc, "night-skip"
+        # Car use "away": no grid charge to a target (a trip target still wins
+        # below, and the critical level still guards a genuinely low car).
+        if source != "balance" and self.car_use() == usage_mode.MODE_AWAY:
+            away = usage_mode.away_target(base, soc)
+            if away < base or source == "night-skip":
+                base, source = away, "away"
         resolved = effective_target(
             base,
             self._cg(car, CA_TRIP_TARGET),
@@ -1680,7 +1732,7 @@ class ChargeAssistant:
         # Plan around tomorrow's solar ("on" only): lower tonight's target when
         # sunshine the car will be home for can make up the rest. Never on a
         # balance or trip night, never below the morning floor (solar_planner).
-        if plan and self._planner is not None and source not in ("balance", "trip"):
+        if plan and self._planner is not None and source not in ("balance", "trip", "away"):
             planned = self._planner.night_target(resolved)
             if planned < resolved:
                 resolved, source = planned, "solar-plan"
@@ -1705,18 +1757,21 @@ class ChargeAssistant:
             self._cap_hold = True
             self._auto_resume_since = None
             self._set_charging(False)
+            self.hass.async_create_task(self._save_balance_state())
             return True
         if action == solar_cap.RELEASE:
             _LOGGER.info("Charge Assistant: solar cap hold released (SOC %.0f%%), handing back to the charger's solar",
                          soc)
             self._cap_hold = False
+            self.hass.async_create_task(self._save_balance_state())
             self.hass.async_create_task(self._resume_and_restore_eco())
     def _floor_now(self) -> float | None:
         """The floor to hold at any time: the solar planner's floor while the
         planner is On (it acts), else None."""
         if self._planner is None or self._planner.mode() != SOLAR_PLAN_ON:
             return None
-        return floor_guard.floor_of(self._opts.get(CA_SOLAR_FLOOR_PCT, DEFAULT_SOLAR_FLOOR_PCT))
+        return floor_guard.floor_of(
+            self.usage_floor(self._opts.get(CA_SOLAR_FLOOR_PCT, DEFAULT_SOLAR_FLOOR_PCT)))
 
     @callback
     def _on_calendar_tick(self, _now) -> None:
@@ -1780,6 +1835,10 @@ class ChargeAssistant:
         until = (now + timedelta(minutes=mins)).replace(second=0, microsecond=0)
         planner = self._planner
         chance = getattr(planner, "usage_chance", None) or (lambda t: None)
+        if self.car_use() != usage_mode.MODE_NORMAL:
+            # Home more: the car stays home; away: it isn't driven from here.
+            # Either way only an explicit departure (below) says it's needed.
+            chance = lambda t: 1.0  # noqa: E731
         try:
             thr = float(self._opts.get(CA_SOLAR_HOME_THRESHOLD) or DEFAULT_SOLAR_HOME_THRESHOLD) / 100.0
         except (TypeError, ValueError):
@@ -1838,7 +1897,11 @@ class ChargeAssistant:
         this tick must be skipped (our floor charge is running or counting down,
         or just started/stopped), so the window logic doesn't stop or cancel it."""
         floor = self._floor_now()
-        pending = self._grace_pending is not None
+        # Pending also covers the few seconds after the start command, before
+        # the charger reports charging (start-verify running). 15 Dec 2026: a
+        # tick in that gap dropped the floor flag as "the start never
+        # happened", and the next tick's window rule stopped our floor charge.
+        pending = self._grace_pending is not None or self._starting is not None
         action = floor_guard.decide(
             floor=floor, soc=soc, charging=charging, plugged=self._plugged_in(),
             floor_charging=self._floor_charging, mins_to_window=self._mins_to_window(),
@@ -1932,6 +1995,10 @@ class ChargeAssistant:
         """Is tonight a balance night? "any": whenever one is due. "from_low":
         while a balance started low is under way, or when it's due and the car
         is plugged in at or below the start level (which starts one)."""
+        if self._manual_balance_active():
+            return True   # the user asked for one (works with periodic balance off)
+        if self.car_use() == usage_mode.MODE_AWAY:
+            return False  # parked up: no periodic balance
         if self._balance_mode() == balance_schedule.MODE_ANY:
             return self._balance_due()   # the original rule (checks enabled itself)
         if not self._balance_enabled():
@@ -1958,6 +2025,166 @@ class ChargeAssistant:
         self.hass.async_create_task(self._save_balance_state())
         return True
 
+    def _manual_balance_active(self) -> bool:
+        """A one-off balance the user asked for is still live (manual_balance)."""
+        if self._manual_balance is None:
+            return False
+        if manual_balance.is_active(self._manual_balance, dt_util.now().date()):
+            return True
+        _LOGGER.info("Charge Assistant: the requested balance from %s expired before "
+                     "reaching %.0f%%", self._manual_balance.get("requested"),
+                     self._balance_target())
+        self._manual_balance = None
+        self.hass.async_create_task(self._save_balance_state())
+        return False
+
+    async def async_request_balance(self, mode: str) -> None:
+        """Balance tonight (cheap window, then keep going until done) or Balance
+        now. Tells the user the plan, then lets the normal target logic run it:
+        the night becomes a balance night (_balance_night)."""
+        if self._opts.get(CA_MODE) != MODE_TARGET:
+            await self._send_notification("balance", message_override=(
+                "A battery balance needs the Charge Assistant in Target mode."))
+            return
+        req = manual_balance.make_request(mode, dt_util.now().date())
+        if req is None:
+            raise ValueError(f"unknown balance mode: {mode}")
+        self._manual_balance = req
+        self._reached_target = False   # a fresh goal: don't hold the old anti-flap
+        await self._save_balance_state()
+        await self._send_notification("balance", message_override=self._balance_plan_message(mode))
+        await self._replan()
+        self._eval_target()
+
+    async def async_cancel_balance(self) -> None:
+        if self._manual_balance is None:
+            return
+        self._manual_balance = None
+        await self._save_balance_state()
+        await self._send_notification("balance", message_override=(
+            "Battery balance cancelled: back to your normal charging."))
+        await self._replan()
+        self._eval_target()
+
+    # ------------------------------------------------------------------
+    # Car use: normal / home more / away (usage_mode.py)
+    # ------------------------------------------------------------------
+    def car_use_signal(self) -> str:
+        return f"{DOMAIN}_car_use_{self.entry.entry_id}"
+
+    def car_use(self) -> str:
+        """The car-use mode in force. An expired "until" returns to normal
+        (once: saved, announced, and the select updated)."""
+        now = dt_util.now()
+        if self._usage is not None and usage_mode.expired(self._usage, now):
+            was = usage_mode.label({**self._usage, "until": None}, now.date())
+            self._usage = None
+            _LOGGER.info("Charge Assistant: car use %s ended, back to normal", was)
+            self.hass.async_create_task(self._save_balance_state())
+            self.hass.async_create_task(self._send_notification("target", message_override=(
+                f"Car use is back to Normal ({was} ended): normal charging from tonight.")))
+            self.hass.async_create_task(self._replan())
+            async_dispatcher_send(self.hass, self.car_use_signal())
+        return usage_mode.current(self._usage, now)
+
+    def car_use_state(self) -> dict:
+        """For the select / sensors: the mode, its end date and a label."""
+        mode = self.car_use()
+        until = self._usage.get("until") if (self._usage and mode != usage_mode.MODE_NORMAL) else None
+        return {"mode": mode, "until": until,
+                "label": usage_mode.label(self._usage, dt_util.now())}
+
+    def _reserve_pct(self, car: dict) -> float:
+        """The commute reserve, lowered to the home reserve in "home more"."""
+        reserve = self._read_float_cg(car, CA_COMMUTE_RESERVE)
+        reserve = 20.0 if reserve is None else reserve
+        return usage_mode.reserve_for(self.car_use(), reserve, self._opts.get(CA_HOME_RESERVE))
+
+    def usage_floor(self, floor):
+        """The solar floor for the car-use mode: no higher than the home reserve
+        in "home more", none in "away" (the critical level still applies)."""
+        mode = self.car_use()
+        if mode == usage_mode.MODE_AWAY:
+            return None
+        if mode == usage_mode.MODE_HOME:
+            try:
+                return min(float(floor), usage_mode.home_reserve(self._opts.get(CA_HOME_RESERVE)))
+            except (TypeError, ValueError):
+                return floor
+        return floor
+
+    async def async_set_car_use(self, mode: str, until=None) -> None:
+        """Set the car-use mode (select, service, add-on). Tells the user what
+        changes, re-plans tonight, and re-evaluates straight away."""
+        state = usage_mode.make_state(mode, until, dt_util.now())
+        if state is None:
+            raise ServiceValidationError(
+                f"Car use: {mode!r} until {until!r} isn't valid (the end must be a future "
+                f"date; it ends at {usage_mode.END_HOUR}:00 that day).")
+        before = self.car_use()
+        self._usage = None if state["mode"] == usage_mode.MODE_NORMAL else state
+        await self._save_balance_state()
+        async_dispatcher_send(self.hass, self.car_use_signal())
+        after = self.car_use()
+        _LOGGER.info("Charge Assistant: car use %s -> %s (until %s)", before, after, state["until"])
+        if after != before or state["until"]:
+            await self._send_notification("target", message_override=self._car_use_message())
+        await self._replan()
+        if self._opts.get(CA_MODE) == MODE_TARGET:
+            self._eval_target()
+
+    def _car_use_message(self) -> str:
+        st = self.car_use_state()
+        mode = st["mode"]
+        if mode == usage_mode.MODE_HOME:
+            res = usage_mode.home_reserve(self._opts.get(CA_HOME_RESERVE))
+            what = (f"reserve lowered to {res:.0f}% and the solar plan counts on the car "
+                    "being home by day, so nights only charge what the sun won't.")
+        elif mode == usage_mode.MODE_AWAY:
+            what = ("no grid charging to a target, no battery balance, and plug-in "
+                    "reminders are off. The critical level still applies.")
+        else:
+            what = "normal charging from tonight."
+        return f"Car use: {st['label']}. {what[0].upper()}{what[1:]}"
+
+    async def _replan(self) -> None:
+        """Refresh the solar plan so "Tonight's planned charge" matches a new
+        balance request (or its cancel) straight away."""
+        if self._planner is None:
+            return
+        try:
+            await self._planner.async_compute()
+        except Exception as err:  # noqa: BLE001 - display only
+            _LOGGER.debug("Charge Assistant: re-plan after a balance request failed: %s", err)
+
+    def _balance_plan_message(self, mode: str) -> str:
+        car = self._active_car()
+        soc = self._read_float(self._cg(car, CA_SOC_ENTITY))
+        target = self._balance_target()
+        kwh = hours = start = finish = None
+        if soc is not None:
+            try:
+                batt = float(self._opts.get(CA_BATTERY_KWH) or 0)
+                power = self._charge_kw()
+            except (TypeError, ValueError):
+                batt = power = 0
+            if batt > 0 and power > 0 and soc < target:
+                kwh = (target - soc) / 100.0 * batt
+                hours = kwh / power
+        local = dt_util.as_local
+        if hours is not None:
+            if mode == manual_balance.MODE_NOW:
+                finish = local(dt_util.utcnow() + timedelta(hours=hours)).strftime("%H:%M")
+            else:
+                start_dt, _ = self._planned_start_dt(soc, target)
+                if start_dt is not None:
+                    start = local(start_dt).strftime("%H:%M")
+                    finish = local(start_dt + timedelta(hours=hours)).strftime("%H:%M")
+        window_end = self._opts.get(CA_WINDOW_END) if self._opts.get(CA_WINDOW_ENABLED) else None
+        return manual_balance.plan_message(
+            mode=mode, soc=soc, target=target, kwh=kwh, hours=hours, start=start,
+            finish=finish, window_end=window_end, plugged=self._plugged_in())
+
     def _overnight_balance(self) -> bool:
         """A balance night set to finish overnight (may start before the window)."""
         if not (self._balance_enabled()
@@ -1974,6 +2201,8 @@ class ChargeAssistant:
         if not (self._balance_enabled()
                 and self._balance_mode() == balance_schedule.MODE_FROM_LOW
                 and self._opts.get(CA_BALANCE_REMIND, True)):
+            return
+        if usage_mode.quiet(self.car_use(), "balance-reminder"):
             return
         today = dt_util.now().date()
         if balance_schedule.cycle_active(self._balance_cycle, today):
@@ -1992,6 +2221,20 @@ class ChargeAssistant:
         """Record that the pack reached the balance target today, so the next
         balance isn't due for another interval. Persisted via the Store (an
         options write would reload the entry mid-session)."""
+        if self._manual_balance_active():
+            if soc is None or soc < self._balance_target():
+                return
+            self._last_balance = dt_util.now().date().isoformat()
+            self._balance_cycle = None
+            self._manual_balance = None
+            _LOGGER.info("Charge Assistant: requested battery balance reached %.0f%%",
+                         self._balance_target())
+            self.hass.async_create_task(self._save_balance_state())
+            self.hass.async_create_task(self._send_notification("balance", message_override=(
+                manual_balance.done_message(
+                    self._balance_target(),
+                    self._balance_interval() if self._balance_enabled() else None))))
+            return
         if not self._balance_enabled():
             return
         if self._balance_mode() == balance_schedule.MODE_FROM_LOW:
@@ -2011,17 +2254,36 @@ class ChargeAssistant:
         self.hass.async_create_task(self._save_balance_state())
 
     async def _save_balance_state(self) -> None:
-        if self._balance_store is None:
+        # A stopped copy (from an earlier reload) must never write: its state
+        # is stale and would roll the record back (10 Dec 2026, manual_balance).
+        if self._balance_store is None or getattr(self, "_stopped", False):
             return
+        try:
+            stored = await self._balance_store.async_load() or {}
+            self._last_balance, self._manual_balance = manual_balance.reconcile(
+                stored.get("last_balance"), self._last_balance, self._manual_balance)
+        except Exception as err:  # noqa: BLE001 - merge is best-effort
+            _LOGGER.debug("Charge Assistant: balance-state merge failed: %s", err)
         try:
             await self._balance_store.async_save({"last_balance": self._last_balance,
                                                   "balance_cycle": self._balance_cycle,
                                                   "balance_reminded": self._balance_reminded,
+                                                  "manual_balance": self._manual_balance,
                                                   "own_charge": self._own_record,
                                                   "charge_rate": self._rate_samples,
-                                                  "rate_notice": self._rate_notice})
+                                                  "rate_notice": self._rate_notice,
+                                                  "cap_hold": self._cap_hold,
+                                                  "car_use": self._usage})
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Charge Assistant: balance-state save failed: %s", err)
+
+    def _forget_own_charge(self, why: str) -> None:
+        """Our charge ended without our stop command: stop treating whatever
+        the charger does next as ours."""
+        _LOGGER.info("Charge Assistant: our charge ended without our stop (%s), "
+                     "forgetting it", why)
+        self._we_started = False
+        self._set_own_record(False)
 
     def _set_own_record(self, on: bool) -> None:
         """Save (start) or clear (stop / give-up) the 'this charge is ours'
@@ -2446,10 +2708,9 @@ class ChargeAssistant:
         use_pct = self._daily_use_pct(car)
         if use_pct is None:
             return None
-        reserve = self._read_float_cg(car, CA_COMMUTE_RESERVE)
+        reserve = self._reserve_pct(car)
         margin = self._read_float_cg(car, CA_COMMUTE_MARGIN)
         cover = self._read_float_cg(car, CA_COMMUTE_COVER_DAYS)
-        reserve = 20.0 if reserve is None else reserve
         margin = 10.0 if margin is None else margin
         cover = 1.0 if cover is None else max(0.5, cover)
         cap = self._read_float_cg(car, CA_TARGET_PCT)
@@ -2480,9 +2741,7 @@ class ChargeAssistant:
         use_pct = self._daily_use_pct(car)
         if soc is None or use_pct is None or use_pct <= 0:
             return None
-        reserve = self._read_float_cg(car, CA_COMMUTE_RESERVE)
-        reserve = 20.0 if reserve is None else reserve
-        return max(0.0, (soc - reserve) / use_pct)
+        return max(0.0, (soc - self._reserve_pct(car)) / use_pct)
 
     # ------------------------------------------------------------------
     # Multi-vehicle identity — which car is on the cable (confirm-on-plug)
@@ -3814,6 +4073,11 @@ class ChargeAssistant:
         if not self._opts.get(CA_WINDOW_ENABLED):
             return {"in_window": True, "allow_charge": True,
                     "reason": "no_window", "cost_warn": False}
+        manual = self._manual_balance_active()
+        if manual and manual_balance.is_now(self._manual_balance):
+            # "Balance now": start straight away, whatever the window says.
+            return {"in_window": False, "allow_charge": True,
+                    "reason": "balance_now", "cost_warn": False}
         now_local = dt_util.now()
         now_min = now_local.hour * 60 + now_local.minute
         mins_to_dep = mins_needed = None
@@ -3838,7 +4102,8 @@ class ChargeAssistant:
             now_min,
             start=s_str,
             end=e_str,
-            overrun=bool(self._opts.get(CA_WINDOW_OVERRUN)),
+            # "Balance tonight" keeps going past the window until it's done.
+            overrun=bool(self._opts.get(CA_WINDOW_OVERRUN)) or manual,
             prestart=prestart,
             target_met=(soc is not None and target is not None and soc >= target),
             minutes_to_departure=mins_to_dep,
@@ -4117,6 +4382,10 @@ class ChargeAssistant:
         self, source: str = "reminder", message_override: str | None = None,
         action_set: str | None = None,
     ) -> None:
+        if (message_override is None and source != "test"
+                and usage_mode.quiet(self.car_use(), "reminder")):
+            _LOGGER.debug("Charge Assistant: %s reminder kept quiet (car use: away)", source)
+            return
         try:
             # Charge-event alerts (message_override set) come from the acting
             # strategy's own notify config; plug-in-reminder nudges come from the
