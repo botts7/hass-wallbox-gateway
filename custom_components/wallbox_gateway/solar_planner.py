@@ -221,6 +221,19 @@ class SolarPlanner:
         _LOGGER.info("Solar planner: seeded %d half hours of car location history", n)
         await self._save()
 
+    def presence(self) -> tuple[dict, str]:
+        """Half-hourly presence for the Car use suggestions (routine_watch):
+        the car location pattern when a location entity is set and has a week
+        of history, else the plug-in pattern."""
+        if self._location_entity() and HP.history_days(self._loc) >= 7:
+            return self._loc, "location"
+        return self._home, "plug"
+
+    def plug_row(self, day) -> list | None:
+        """One day's plug-in half hours (1 plugged / 0 not / None), or None."""
+        row = self._home.get(day.isoformat())
+        return row if isinstance(row, list) and len(row) == 48 else None
+
     def usage_chance(self, t: datetime) -> float | None:
         """Chance the car is home in the half hour starting at local ``t``, for
         'will it be needed': from the car location entity when set, else the
@@ -385,7 +398,21 @@ class SolarPlanner:
             return None, str(err)
         return (sched or None), None
 
+    def _floor_pct(self) -> float:
+        """The floor, lowered by car use (home more: the home reserve; away: none)."""
+        floor = self._o(CA_SOLAR_FLOOR_PCT, DEFAULT_SOLAR_FLOOR_PCT)
+        adj = getattr(getattr(self, "_ca", None), "usage_floor", None)
+        if adj is None:
+            return floor
+        out = adj(floor)
+        return 0.0 if out is None else out
+
     def _home_chance(self, today, min_days: int, sched: list | None = None):
+        # Car use "home more": the user says the car is home now, so count it
+        # home in every daylight hour without waiting for the learned pattern.
+        assumed = getattr(getattr(self, "_ca", None), "home_assumed", None)
+        if assumed is not None and assumed():
+            return lambda hour: 1.0
         if sched:
             return lambda hour: HS.hour_chance(sched, hour)
 
@@ -419,12 +446,18 @@ class SolarPlanner:
         self._spare_all = spare or {}
         day = self._solar_day(now)
         spare_day = SO.for_day(spare, day)
+        # A balance or trip night charges the full target from the grid
+        # (_resolve_target never trims it), so the plan shows that, not a
+        # solar-trimmed figure.
+        special = inputs.get("source") if inputs.get("source") in ("balance", "trip") else None
+        if special:
+            spare_day = {}
         min_days = int(self._o(CA_SOLAR_MIN_HISTORY_DAYS, DEFAULT_SOLAR_MIN_HISTORY_DAYS))
         sched, sched_err = self._schedule()
         p = OP.plan(
             soc=float(inputs["soc"]),
             target_pct=float(inputs["target_pct"]),
-            floor_pct=self._o(CA_SOLAR_FLOOR_PCT, DEFAULT_SOLAR_FLOOR_PCT),
+            floor_pct=self._floor_pct(),
             battery_kwh=float(inputs["battery_kwh"]),
             efficiency=self._o(CA_SOLAR_EFFICIENCY, DEFAULT_SOLAR_EFFICIENCY) / 100.0,
             spare_by_hour=spare_day,
@@ -435,7 +468,13 @@ class SolarPlanner:
         self._plan, self._computed_at = p, now
         hist = HP.history_days(self._home)
         reason = p.reason
-        if sched:
+        if special:
+            what = "Battery balance" if special == "balance" else "Trip charge"
+            reason = (f"{what} tonight: {p.tonight_kwh:.0f} kWh to {p.target_pct:.0f}%."
+                      if p.tonight_kwh > 0 else f"{what}: already at {p.target_pct:.0f}%.")
+        elif getattr(getattr(self, "_ca", None), "car_use", lambda: "normal")() == "home":
+            reason += " Car use is Home more: counting on the car being home by day."
+        elif sched:
             reason += " Using your home schedule."
         elif hist < min_days:
             reason += f" Still learning when the car is home ({hist} of {min_days} days)."
@@ -524,5 +563,5 @@ class SolarPlanner:
             return base
         if dt_util.now() - self._computed_at > _PLAN_FRESH:
             return base
-        floor = min(base, self._o(CA_SOLAR_FLOOR_PCT, DEFAULT_SOLAR_FLOOR_PCT))
+        floor = min(base, self._floor_pct())
         return max(floor, min(base, self._plan.target_pct))

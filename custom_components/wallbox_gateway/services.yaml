@@ -158,3 +158,67 @@ import_native_schedules:
       selector:
         device:
           integration: wallbox_gateway
+
+balance_charge:
+  name: Battery balance
+  description: >
+    One-off battery balance through the Charge Assistant (Target mode).
+    "tonight" charges in your cheap window and keeps going past it until the
+    balance target is reached; "now" starts straight away; "cancel" drops the
+    request. You get a notification with the plan, and another when it's done.
+  fields:
+    mode:
+      name: Mode
+      description: tonight, now or cancel.
+      required: true
+      example: tonight
+      selector:
+        select:
+          options:
+            - tonight
+            - now
+            - cancel
+    host:
+      name: Gateway host
+      description: Match a specific gateway by host/IP. Omit if you have one.
+      required: false
+      example: "192.168.1.42"
+      selector:
+        text:
+
+set_car_use:
+  name: Car use
+  description: >
+    Tell the Charge Assistant how the car is being used. "home" (Home more:
+    leave, working from home) lowers the commute reserve to the home reserve
+    and lets the solar plan count on the car being home by day. "away" (parked
+    up) stops grid charging to a target, skips the battery balance and mutes
+    plug-in reminders. "normal" goes back to your settings. With "until", it
+    returns to normal by itself at 3 pm on that date, so the night charge is
+    ready for the next morning.
+  fields:
+    mode:
+      name: Mode
+      description: normal, home or away.
+      required: true
+      example: home
+      selector:
+        select:
+          options:
+            - normal
+            - home
+            - away
+    until:
+      name: Until
+      description: Last day of this mode (optional). Normal again from 3 pm that day.
+      required: false
+      example: "2027-01-05"
+      selector:
+        date:
+    host:
+      name: Gateway host
+      description: Match a specific gateway by host/IP. Omit if you have one.
+      required: false
+      example: "192.168.1.42"
+      selector:
+        text:

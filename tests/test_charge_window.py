@@ -221,6 +221,43 @@ def test_overlaps_degenerate():
     assert w.overlaps(_m(0), _m(12), _m(6), _m(6)) is False
 
 
+# --- edge margin and timing (4 Dec 2026) ---------------------------------
+
+@case
+def test_margin_pulls_both_edges_in():
+    assert w.with_margin("00:00", "06:00", 5) == ("00:05", "05:55")
+    assert w.with_margin("23:00", "07:00", 3) == ("23:03", "06:57")     # over midnight
+    assert w.with_margin("00:00", "06:00", 0) == ("00:00", "06:00")
+    assert w.with_margin("00:00", "06:00", "x") == ("00:00", "06:00")
+    assert w.with_margin(None, "06:00", 5) == (None, "06:00")
+
+
+@case
+def test_margin_never_shrinks_a_short_window_below_half_an_hour():
+    assert w.with_margin("01:00", "01:40", 10) == ("01:00", "01:40")    # 20 min left: unchanged
+    assert w.with_margin("01:00", "01:40", 5) == ("01:05", "01:35")     # 30 min left: ok
+
+
+@case
+def test_start_due_by_timing():
+    # 360-min window, 180 min needed: late starts at 180 to go, middle at 90 in, early at once.
+    assert not w.start_due("late", 60, 300, 180)
+    assert w.start_due("late", 180, 180, 180)
+    assert not w.start_due("middle", 60, 300, 180)
+    assert w.start_due("middle", 90, 270, 180)
+    assert w.start_due("early", 0, 360, 180)
+    assert w.start_due(None, 0, 360, None)            # no energy model: start now
+    assert w.start_due("middle", 10, 150, 200)        # can't fit: start now whatever the timing
+
+
+@case
+def test_planned_offset_by_timing():
+    assert w.planned_start_offset("late", 360, 180) == 180
+    assert w.planned_start_offset("middle", 360, 180) == 90
+    assert w.planned_start_offset("early", 360, 180) == 0
+    assert w.planned_start_offset("late", 360, 500) == 0     # longer than the window
+
+
 def main():
     for fn in CASES:
         fn(); print(f"  ok  {fn.__name__}")

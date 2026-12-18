@@ -71,6 +71,12 @@ CA_WINDOW_COST_WARN = "window_cost_warn"  # notify when a charge runs outside th
 # still lands inside the cheap window.
 CA_WINDOW_FINISH_BUFFER = "window_finish_buffer_min"
 DEFAULT_WINDOW_FINISH_BUFFER_MIN = 30
+# Pull the window in by this many minutes at both edges, so a start or stop
+# never lands on the tariff boundary (charge_window.with_margin; default 3).
+CA_WINDOW_EDGE_MARGIN = "window_edge_margin_min"
+# Where the charge sits in the window: "late" (default, finish at the end),
+# "middle", or "early" (start as the window opens). charge_window.start_due.
+CA_WINDOW_TIMING = "window_timing"
 
 # Coexistence (#152): solar-by-day + native-schedule-by-night. When on (Solar /
 # Smart+Solar only, and only meaningful with a charge window set), the schedule
@@ -152,6 +158,9 @@ CA_BALANCE_MODE = "balance_mode"
 CA_BALANCE_START_PCT = "balance_start_pct"
 CA_BALANCE_FINISH = "balance_finish"
 CA_BALANCE_REMIND = "balance_remind"              # bool (default True)
+# Notify when the car draws well below what the charger offers, and when it's
+# back to full speed (charge_rate.limited_kw). bool, default True.
+CA_RATE_LIMIT_NOTIFY = "rate_limit_notify"
 DEFAULT_BALANCE_TARGET_PCT = 100
 DEFAULT_BALANCE_INTERVAL_DAYS = 7
 
@@ -173,6 +182,9 @@ CA_SOLAR_OUTLOOK_ENTITY = "solar_outlook_entity"   # sensor with an hourly list 
 CA_SOLAR_PRODUCTION_ENTITY = "solar_production_entity"  # energy sensor, kWh (learns the correction)
 CA_SOLAR_BASELINE_KW = "solar_baseline_kw"         # house daytime load taken off (forecast path)
 CA_SOLAR_FLOOR_PCT = "solar_floor_pct"             # always charged overnight
+CA_ROUTINE_ZONES = "routine_zones"                 # zone entity ids the car goes to on a normal routine (Work, ...)
+CA_CAR_USE_SUGGEST = "car_use_suggest"             # bool: suggest a Car use when the routine changes (default on)
+CA_HOME_RESERVE = "home_reserve_pct"               # car use "home more": reserve (and floor) cap
 CA_CRITICAL_PCT = "critical_floor_pct"             # optional: below it, grid-charge to it now
 CA_TOPUP_WAIT_CHEAP = "topup_wait_cheap"           # bool: critical/floor top-ups wait for the cheap window
 CA_CAR_LOCATION_ENTITY = "car_location_entity"     # optional: device_tracker/person/binary_sensor, car home
@@ -303,6 +315,7 @@ CA_SNOOZE_ACTION = "WB_CA_SNOOZE"
 CA_SKIP_ACTION = "WB_CA_SKIP"
 # Identity: confirm-on-plug "which car?" actions are "WB_CA_CAR|<name>".
 CA_CAR_ACTION_PREFIX = "WB_CA_CAR|"
+CA_USE_ACTION_PREFIX = "WB_CA_USE|"   # + "<entry_id>|<mode or no>"
 
 # Multi-vehicle policy while the plugged-in car is still a GUESS (before the user
 # confirms / SOC-rise settles it):
@@ -417,6 +430,9 @@ ENDPOINT_CHARGE_LOG = "/api/charge_log"
 # hourly and, before #8, took every entity down with them.
 HTTP_TIMEOUT = 4
 CHARGE_LOG_TIMEOUT = 12
+# Diagnostics pages (disconnects, health, boot): once a minute, 8 s budget.
+DIAG_INTERVAL = 60
+DIAG_TIMEOUT = 8
 
 # Target wall-clock interval between /api/charge_log reads. A charge log does
 # not need the 10 s tick the live sensors use; polling it every ~5 minutes

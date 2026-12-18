@@ -155,3 +155,69 @@ def evaluate(
 
     return {"in_window": False, "allow_charge": False,
             "reason": "outside_window", "cost_warn": False}
+
+
+# ---------------------------------------------------------------------------
+# Edge margin and timing inside the window (4 Dec 2026)
+#
+# A charge that ran to the window end was stopped about 50 s AFTER it (06:00:51
+# and 06:00:53, 2 and 3 Dec), and a provider that logs in 5 or 15 minute blocks
+# can bill that block at the next rate. The margin keeps charging a few minutes
+# inside both edges. Timing picks where the charge sits in the window: "late"
+# (finish at the end, the cheapest slice on a falling price; the default),
+# "middle" (equal slack both sides) or "early" (start as the window opens, so a
+# car that charges slower than planned still finishes).
+# ---------------------------------------------------------------------------
+
+TIMING_LATE = "late"
+TIMING_MIDDLE = "middle"
+TIMING_EARLY = "early"
+DEFAULT_EDGE_MARGIN_MIN = 3
+MIN_WINDOW_AFTER_MARGIN = 30     # never shrink a window below half an hour
+
+
+def from_minutes(m: int) -> str:
+    """Minutes after midnight -> "HH:MM"."""
+    m %= 24 * 60
+    return f"{m // 60:02d}:{m % 60:02d}"
+
+
+def with_margin(start: str | None, end: str | None, margin_min) -> tuple[str | None, str | None]:
+    """The window shrunk by ``margin_min`` at both edges, as "HH:MM" strings.
+    Unchanged when there's no window, the margin is 0 or bad, or the window is
+    too short to keep MIN_WINDOW_AFTER_MARGIN minutes."""
+    s, e = to_minutes(start), to_minutes(end)
+    try:
+        m = max(0, min(60, int(margin_min)))
+    except (TypeError, ValueError):
+        m = 0
+    if s is None or e is None or s == e or m == 0:
+        return start, end
+    span = (e - s) % (24 * 60)
+    if span - 2 * m < MIN_WINDOW_AFTER_MARGIN:
+        return start, end
+    return from_minutes(s + m), from_minutes(e - m)
+
+
+def start_due(timing: str | None, mins_since_open: int, mins_to_end: int,
+              mins_needed: int | None) -> bool:
+    """Inside the window, is it time to start? ``mins_needed`` already includes
+    any finish buffer. Without an energy model (None) start straight away."""
+    if mins_needed is None or timing == TIMING_EARLY:
+        return True
+    if mins_to_end <= mins_needed:
+        return True                        # any later and it won't finish
+    if timing == TIMING_MIDDLE:
+        slack = mins_since_open + mins_to_end - mins_needed
+        return mins_since_open >= slack / 2
+    return False                           # late: wait until mins_to_end <= needed
+
+
+def planned_start_offset(timing: str | None, window_len: int, mins_needed: int) -> int:
+    """Minutes after the window opens that the charge is planned to start."""
+    slack = max(0, window_len - mins_needed)
+    if timing == TIMING_EARLY:
+        return 0
+    if timing == TIMING_MIDDLE:
+        return slack // 2
+    return slack

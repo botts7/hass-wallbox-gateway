@@ -132,6 +132,8 @@ from .const import (
     CA_WINDOW_PRESTART,
     CA_WINDOW_COST_WARN,
     CA_WINDOW_FINISH_BUFFER,
+    CA_WINDOW_EDGE_MARGIN,
+    CA_WINDOW_TIMING,
     DEFAULT_WINDOW_FINISH_BUFFER_MIN,
     TRIG_ARRIVAL,
     TRIG_LEAD,
@@ -873,6 +875,26 @@ class WallboxGatewayOptionsFlow(config_entries.OptionsFlow):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=0, max=180, step=5, unit_of_measurement="min",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CA_WINDOW_TIMING, default=cur.get(CA_WINDOW_TIMING, "late"),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="late", label="As late as possible (finish at the end)"),
+                            selector.SelectOptionDict(value="middle", label="Centred in the window"),
+                            selector.SelectOptionDict(value="early", label="As early as possible (start when it opens)"),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional(
+                    CA_WINDOW_EDGE_MARGIN, default=cur.get(CA_WINDOW_EDGE_MARGIN, 3),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0, max=30, step=1, unit_of_measurement="min",
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),

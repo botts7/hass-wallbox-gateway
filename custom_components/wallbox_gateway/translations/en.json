@@ -143,6 +143,8 @@
           "window_start": "Window start (local time)",
           "window_end": "Window end (local time, can cross midnight)",
           "window_finish_buffer_min": "Finish this many minutes before the window ends",
+          "window_timing": "When to charge within the window",
+          "window_edge_margin_min": "Stay this many minutes inside both window edges",
           "window_overrun": "Keep charging past the window until the target is reached",
           "window_prestart": "Start before the window if needed to be ready by departure",
           "window_cost_warn": "Notify me when a charge runs outside the window",
@@ -184,6 +186,8 @@
           "window_start": "Window start (local time)",
           "window_end": "Window end (local time, can cross midnight)",
           "window_finish_buffer_min": "Finish this many minutes before the window ends",
+          "window_timing": "When to charge within the window",
+          "window_edge_margin_min": "Stay this many minutes inside both window edges",
           "window_overrun": "Keep charging past the window until the target is reached",
           "window_prestart": "Start before the window if needed to be ready by departure",
           "window_cost_warn": "Notify me when a charge runs outside the window",
@@ -225,6 +229,8 @@
           "window_start": "Window start (local time)",
           "window_end": "Window end (local time, can cross midnight)",
           "window_finish_buffer_min": "Finish this many minutes before the window ends",
+          "window_timing": "When to charge within the window",
+          "window_edge_margin_min": "Stay this many minutes inside both window edges",
           "keep_native_schedule": "Keep my charger's own night schedule running",
           "window_overrun": "Keep charging past the window until the target is reached",
           "window_prestart": "Start before the window if needed to be ready by departure",
@@ -445,6 +451,12 @@
       "surplus_power": {
         "name": "Solar surplus power"
       },
+      "solar_charging_power": {
+        "name": "Solar charging power"
+      },
+      "grid_charging_power": {
+        "name": "Grid charging power"
+      },
       "active_feature": {
         "name": "Active feature"
       },
@@ -536,6 +548,14 @@
           "full_green": "Full Green",
           "eco_smart": "Eco Smart"
         }
+      },
+      "car_use": {
+        "name": "Car use",
+        "state": {
+          "normal": "Normal",
+          "home": "Home more",
+          "away": "Away"
+        }
       }
     },
     "button": {
@@ -550,6 +570,15 @@
       },
       "reboot_gateway": {
         "name": "Reboot gateway"
+      },
+      "balance_tonight": {
+        "name": "Balance tonight"
+      },
+      "balance_now": {
+        "name": "Balance now"
+      },
+      "balance_cancel": {
+        "name": "Cancel balance"
       }
     },
     "update": {

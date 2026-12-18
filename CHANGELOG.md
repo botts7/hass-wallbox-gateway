@@ -4,6 +4,36 @@ All notable changes to the Wallbox BLE Gateway HA integration.
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Choose when to charge within the cheap window:** *As late as possible*
+  (the default, as before), *Centred*, or *As early as possible*, so a car
+  that charges slower than planned still finishes inside the window.
+- **Stay a few minutes inside both window edges** (default 3 minutes). A charge
+  that ran to the window end was stopped about 50 seconds after it, and a
+  provider that logs in 5 or 15 minute blocks can bill that block at the next
+  rate. Note: with the default, charges now start and stop 3 minutes inside
+  the window.
+- **A notification when the car charges slower than the charger offers.**
+  When the car draws well below what the charger offers with the full current
+  available, you get one notification (with the rate and a hint to check for
+  a power limit in the Wallbox app or a limit in the car), and another when
+  it's back to full speed. It's sent once, not again after a restart. Turn it
+  off with `rate_limit_notify: false`. A car capped at 12 A for a week in
+  late November is what prompted it.
+
+### Fixed
+- **No more "health / boot / diag could not be read" warnings.** The gateway's
+  diagnostics pages were fetched with the status every 10 seconds on a 4 second
+  budget, and the gateway (which answers one request at a time) let them time
+  out now and then. They're now read once a minute with an 8 second budget,
+  which also halves the requests the gateway has to answer.
+- **"Check for updates" finds a new gateway firmware straight away.** The
+  firmware update only looked at GitHub every 3 hours, so a new release could
+  take that long to show. A manual check (Settings > Updates > Check for
+  updates) now looks at GitHub too, at most once a minute.
+
 ## [0.39.0] - 2026-12-01
 
 ### Added

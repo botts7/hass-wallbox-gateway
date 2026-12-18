@@ -43,7 +43,6 @@ import time
 
 from . import cost_engine
 from .const import (
-    CA_COMMUTE_RESERVE,
     DOMAIN,
     ISSUE_URL,
     STATUS_CODES,
@@ -225,8 +224,9 @@ def _projected_soc_attrs(entity: GatewayEntity) -> dict | None:
     use_pct = a._daily_use_pct()
     days = a._days_until_reserve()
     proj = a._projected_soc_after_days(1.0)
-    reserve = a._read_float_opt(CA_COMMUTE_RESERVE)
-    reserve = 20.0 if reserve is None else reserve
+    # The active car's reserve, lowered by car use "home more" (the same
+    # figure days_until_reserve uses).
+    reserve = a._reserve_pct(a._active_car())
     out: dict = {}
     if use_pct is not None:
         out["daily_use_pct"] = round(use_pct, 1)
@@ -915,6 +915,28 @@ SENSORS: tuple[GatewaySensorEntityDescription, ...] = (
         native_unit_of_measurement=UnitOfPower.KILO_WATT,
         suggested_display_precision=2,
         value_fn=lambda e: e._lse().get("surplus_power_kw"),
+    ),
+    # Live solar / grid split of the car's draw (fw discussion #10): solar
+    # covers the car up to the surplus, the grid supplies the rest.
+    GatewaySensorEntityDescription(
+        key="solar_charging_power",
+        translation_key="solar_charging_power",
+        name="Solar charging power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+        suggested_display_precision=2,
+        value_fn=lambda e: e._lse().get("solar_charging_kw"),
+    ),
+    GatewaySensorEntityDescription(
+        key="grid_charging_power",
+        translation_key="grid_charging_power",
+        name="Grid charging power",
+        device_class=SensorDeviceClass.POWER,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfPower.KILO_WATT,
+        suggested_display_precision=2,
+        value_fn=lambda e: e._lse().get("grid_charging_kw"),
     ),
     GatewaySensorEntityDescription(
         key="active_feature",

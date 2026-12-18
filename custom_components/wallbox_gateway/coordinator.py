@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .api import GatewayAuthError, GatewayClient
 from .next_charge import compute_next_charge, plug_reminder_due
+from . import power_split
 from .resilience import (
     OnceSeen,
     cycles_for,
@@ -32,6 +33,8 @@ from .resilience import (
 from .const import (
     CHARGE_LOG_INTERVAL,
     CHARGE_LOG_TIMEOUT,
+    DIAG_INTERVAL,
+    DIAG_TIMEOUT,
     CONF_POLL_INTERVAL,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
@@ -110,6 +113,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         # /api/charge_log rides its own wall-clock cadence rather than the tick.
         self._charge_log_every = cycles_for(CHARGE_LOG_INTERVAL, interval)
+        self._diag_every = cycles_for(DIAG_INTERVAL, interval)
         super().__init__(
             hass,
             LOGGER,
@@ -134,14 +138,24 @@ class GatewayCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # slowest endpoint and the least time-critical one. Give it its own
         # ~5-minute cadence and a longer timeout rather than letting it ride the
         # 10 s tick on a 4 s budget (#8).
-        names = ["status", "charger", "diag", "health", "boot"]
+        names = ["status", "charger"]
         calls = [
             self.client.get(ENDPOINT_STATUS, timeout=HTTP_TIMEOUT),
             self.client.get(ENDPOINT_CHARGER, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_DIAG, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_HEALTH, timeout=HTTP_TIMEOUT),
-            self.client.get(ENDPOINT_BOOT, timeout=HTTP_TIMEOUT),
         ]
+        # The diagnostics pages (disconnects, health, boot history) only feed
+        # diagnostic sensors. Fetched with status and charger every 10 s on a
+        # 4 s budget, the gateway (which answers one request at a time) let
+        # them time out now and then (Dec 2026). Once a minute with a longer
+        # budget is plenty and halves the request load; in between they keep
+        # their prior value.
+        if due(self._poll_cycle, self._diag_every):
+            names += ["diag", "health", "boot"]
+            calls += [
+                self.client.get(ENDPOINT_DIAG, timeout=DIAG_TIMEOUT),
+                self.client.get(ENDPOINT_HEALTH, timeout=DIAG_TIMEOUT),
+                self.client.get(ENDPOINT_BOOT, timeout=DIAG_TIMEOUT),
+            ]
         if due(self._poll_cycle, self._charge_log_every):
             names.append("charge_log")
             calls.append(
@@ -539,10 +553,17 @@ def _parse_lse(raw: Any, prior: dict[str, Any] | None) -> dict[str, Any] | None:
     def _num(v: Any) -> float | None:
         return float(v) if isinstance(v, (int, float)) else None
 
+    surplus_kw = _num(af.get("surplus_power"))
+    # Live solar / grid split of the car's draw, from the same r_lse frame
+    # (fw discussion #10). Computed here, not read from the gateway's added
+    # fields, so it works on older firmware too.
+    solar_kw, grid_kw = power_split.split_kw(_num(r.get("charging_power")), surplus_kw)
     return {
         "green_energy_kwh": _num(r.get("green_energy")),
         "grid_energy_kwh": _num(r.get("grid_energy")),
-        "surplus_power_kw": _num(af.get("surplus_power")),
+        "surplus_power_kw": surplus_kw,
+        "solar_charging_kw": solar_kw,
+        "grid_charging_kw": grid_kw,
         "active_feature": int(af["feature"]) if isinstance(af.get("feature"), (int, float)) else None,
         "control_mode": int(r["control_mode"]) if isinstance(r.get("control_mode"), (int, float)) else None,
     }
