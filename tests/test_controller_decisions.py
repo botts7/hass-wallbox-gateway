@@ -1409,6 +1409,8 @@ def test_edge_margin_and_timing_move_the_planned_start():
     s_str, e_str = ca._window_edges()
     assert e_str == ca_mod.charge_window.from_minutes(
         ca_mod.charge_window.to_minutes(ca._opts[C.CA_WINDOW_END]) - 5)
+    _, reason5 = ca._planned_start_dt(46.0, 75.0)
+    assert reason5.endswith(f"by {e_str}"), (reason5, e_str)   # the real stop time
     ca._opts[C.CA_WINDOW_TIMING] = "early"
     early, _ = ca._planned_start_dt(46.0, 75.0)
     open_dt = ca._next_local_minute(ca_mod.charge_window.to_minutes(s_str))
@@ -2803,6 +2805,34 @@ def test_car_use_past_until_is_a_validation_error():
 
 
 
+@case
+def test_car_use_set_over_an_expiring_until_sends_one_message():
+    """An "until" that has just ended is replaced, not announced first: one
+    notification for the new mode, not "back to Normal" plus the new mode."""
+    import asyncio
+    ca, _ = _use_ca(50, "normal")
+    ca._usage = {"mode": "home", "until": "2020-01-01"}       # long expired
+    msgs = []
+    async def fake_send(source, message_override=None, action_set=None):
+        msgs.append(message_override)
+    async def nothing(*a, **k):
+        return None
+    ca._send_notification = fake_send
+    ca._save_balance_state = nothing
+    ca._replan = nothing
+    created = []
+    ca.hass.async_create_task = lambda coro: (created.append(coro), coro.close())
+    real = ca_mod.async_dispatcher_send
+    ca_mod.async_dispatcher_send = lambda *a, **k: None
+    try:
+        asyncio.run(ca.async_set_car_use("away"))
+    finally:
+        ca_mod.async_dispatcher_send = real
+    assert len(msgs) == 1 and "Normal" not in msgs[0].split(":")[0], msgs
+    assert created == [], "expiry side effects ran"
+    assert ca.car_use() == "away"
+
+
 class _Presence:
     def __init__(self, days, source="location"):
         self._d, self._s = days, source
@@ -2841,7 +2871,11 @@ def test_every_notification_tap_opens_a_page():
     ca, _ = _use_ca(50, "normal")
     ca._opts[C.CA_NOTIFY_SERVICE] = "notify.phone"
     ca.hass.services = _Services()
-    ca._tap_target = lambda user_path=None: user_path or "/local_wallbox_gateway"
+    ca._tap_target = lambda user_path=None, admin=True: user_path or (
+        "/local_wallbox_gateway" if admin else "/config/devices/device/d1")
+    async def owner_admin(svc):
+        return svc != "notify.partner"
+    ca._owner_is_admin = owner_admin
     asyncio.run(ca._send_notification("target", message_override="hi",
                                       action_set="car_use:home:normal"))
     d = sent[-1]["data"]
@@ -2850,6 +2884,53 @@ def test_every_notification_tap_opens_a_page():
     asyncio.run(ca._send_notification("balance", message_override="plain"))
     assert sent[-1]["data"] == {"clickAction": "/local_wallbox_gateway",
                                 "url": "/local_wallbox_gateway"}, sent[-1]
+
+
+@case
+def test_tap_target_per_phone_non_admin_gets_device_page():
+    """App panels are admin-only: a partner's (non-admin) phone gets the
+    device page, and its target never leaks into the admin's payload."""
+    import asyncio
+    sent = []
+
+    class _Services:
+        async def async_call(self, domain, service, data, blocking=False, return_response=False):
+            sent.append((service, data))
+
+    ca, _ = _use_ca(50, "normal")
+    ca._opts[C.CA_NOTIFY_SERVICE] = "notify.partner, notify.phone"
+    ca.hass.services = _Services()
+    ca._tap_target = lambda user_path=None, admin=True: user_path or (
+        "/local_wallbox_gateway" if admin else "/config/devices/device/d1")
+    async def owner_admin(svc):
+        return svc != "notify.partner"
+    ca._owner_is_admin = owner_admin
+    asyncio.run(ca._send_notification("target", message_override="hi",
+                                      action_set="car_use:home:normal"))
+    by = dict(sent)
+    assert by["partner"]["data"]["clickAction"] == "/config/devices/device/d1", by
+    assert by["phone"]["data"]["clickAction"] == "/local_wallbox_gateway", by
+    assert by["phone"]["data"]["url"] == "/local_wallbox_gateway", by
+    assert by["partner"]["data"]["actions"][0]["title"] == "Switch"
+
+
+@case
+def test_owner_is_admin_reads_the_mobile_app_user():
+    import asyncio
+    from types import SimpleNamespace as NS
+    ca, _ = _use_ca(50, "normal")
+    users = {"u1": NS(is_admin=False), "u2": NS(is_admin=True)}
+    async def get_user(uid):
+        return users.get(uid)
+    entries = [NS(data={"device_name": "Partner Phone", "user_id": "u1"}),
+               NS(data={"device_name": "Dans S23", "user_id": "u2"})]
+    ca.hass.auth = NS(async_get_user=get_user)
+    ca.hass.config_entries = NS(async_entries=lambda domain: entries if domain == "mobile_app" else [])
+    run = lambda s: asyncio.run(ca._owner_is_admin(s))
+    assert run("notify.mobile_app_partner_phone") is False
+    assert run("notify.mobile_app_dans_s23") is True
+    assert run("notify.mobile_app_unknown") is True      # can't tell: app panel
+    assert run("notify.telegram") is True                # not a companion app
 
 
 @case

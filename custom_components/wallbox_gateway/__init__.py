@@ -136,11 +136,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         async def _async_set_car_use(call: ServiceCall) -> None:
             host = call.data.get("host")
             until = call.data.get("until")
-            for eid, a in hass.data.get(DOMAIN, {}).get("_assistants", {}).items():
+            until = str(until) if until else None
+            # Every gateway gets the change even if one fails; the first error
+            # is raised afterwards (review 19 Dec 2026).
+            first_err: Exception | None = None
+            for eid, a in list(hass.data.get(DOMAIN, {}).get("_assistants", {}).items()):
                 ent = hass.config_entries.async_get_entry(eid)
                 if host and (ent is None or ent.data.get(CONF_HOST) != host):
                     continue
-                await a.async_set_car_use(call.data["mode"], str(until) if until else None)
+                try:
+                    await a.async_set_car_use(call.data["mode"], until)
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning("set_car_use failed for %s: %s", eid, err)
+                    first_err = first_err or err
+            if first_err is not None:
+                raise first_err
         hass.services.async_register(
             DOMAIN, "set_car_use", _async_set_car_use,
             schema=vol.Schema({

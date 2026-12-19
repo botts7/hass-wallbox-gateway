@@ -6,6 +6,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.40.1] - 2026-12-19
+
+### Fixed
+- **A tap on a non-admin user's phone opens a page they can use.** App panels
+  are admin-only, so a notification sent to, say, a partner's phone now opens
+  the charger's device page instead of the Wallbox Gateway app. Each phone
+  gets its own target.
+- **Car use with more than one gateway:** if one gateway fails to change, the
+  others still do, and the error is reported afterwards.
+- **One notification when you change Car use as an "until" ends,** not a
+  "back to Normal" followed by the new mode.
+- **The planned start message quotes the real stop time** (for example "by
+  05:57" with the 3 minute edge margin), not the window end.
+
 ## [0.40.0] - 2026-12-19
 
 ### Added
