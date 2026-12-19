@@ -35,7 +35,7 @@ def test_non_admin_skips_the_admin_only_app_panel():
 
 @case
 def test_mobile_app_name():
-    assert T.mobile_app_name("notify.mobile_app_dans_s23") == "dans_s23"
+    assert T.mobile_app_name("notify.mobile_app_main_phone") == "main_phone"
     assert T.mobile_app_name(" notify.mobile_app_x ") == "x"
     assert T.mobile_app_name("notify.mobile_app_") is None
     assert T.mobile_app_name("notify.telegram") is None

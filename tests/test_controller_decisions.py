@@ -2923,12 +2923,12 @@ def test_owner_is_admin_reads_the_mobile_app_user():
     async def get_user(uid):
         return users.get(uid)
     entries = [NS(data={"device_name": "Partner Phone", "user_id": "u1"}),
-               NS(data={"device_name": "Dans S23", "user_id": "u2"})]
+               NS(data={"device_name": "Main Phone", "user_id": "u2"})]
     ca.hass.auth = NS(async_get_user=get_user)
     ca.hass.config_entries = NS(async_entries=lambda domain: entries if domain == "mobile_app" else [])
     run = lambda s: asyncio.run(ca._owner_is_admin(s))
     assert run("notify.mobile_app_partner_phone") is False
-    assert run("notify.mobile_app_dans_s23") is True
+    assert run("notify.mobile_app_main_phone") is True
     assert run("notify.mobile_app_unknown") is True      # can't tell: app panel
     assert run("notify.telegram") is True                # not a companion app
 

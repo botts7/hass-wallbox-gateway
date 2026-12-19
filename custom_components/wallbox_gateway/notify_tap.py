@@ -36,7 +36,7 @@ def app_panel(panel_paths) -> str | None:
 
 def mobile_app_name(service: str | None) -> str | None:
     """The device part of a companion-app notify service
-    ("notify.mobile_app_dans_phone" -> "dans_phone"), else None."""
+    ("notify.mobile_app_my_phone" -> "my_phone"), else None."""
     s = (service or "").strip()
     pre = "notify.mobile_app_"
     if s.startswith(pre) and len(s) > len(pre):
