@@ -18,8 +18,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     start), no periodic balance, and plug-in and balance reminders are muted.
     The critical level still applies.
   - An optional "until" date puts it back to Normal at 3 pm that day.
-- **Car use suggestions** (opt-in, on the app's Charge Assistant page; needs
-  the solar plan on Preview or On). The assistant learns when the car is
+- **Car use suggestions** (on by default when the solar plan is on Preview or
+  On; turn them off on the app's Charge Assistant page). The assistant learns when the car is
   usually out (from the car's location, or plug-in times if there's no
   location) and, checking at about 10 am and 7 pm, suggests *Home more* when
   the car has been home for longer than your usual break, or *Normal* when
