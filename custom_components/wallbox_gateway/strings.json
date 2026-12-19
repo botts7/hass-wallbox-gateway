@@ -48,7 +48,8 @@
         "menu_options": {
           "charge_assistant": "Charge Assistant",
           "firmware": "Firmware updates",
-          "vehicles": "Vehicles"
+          "vehicles": "Vehicles",
+          "failsafe": "Failsafe"
         }
       },
       "charge_assistant": {
@@ -266,6 +267,16 @@
           "soc_entity": "Optional. The car's state-of-charge sensor, used for target/deficit math.",
           "commute_source": "How daily use is learned: the charger's own energy log, an odometer sensor, or the drop in battery SOC.",
           "commute_odometer_entity": "Required only when the commute source is Odometer."
+        }
+      },
+      "failsafe": {
+        "title": "Failsafe",
+        "description": "For the gateway's heartbeat failsafe (turned on in the gateway's own settings page). Home Assistant sends the heartbeat for you. If the heartbeat stops for longer than the gateway's timeout, for example a slow Home Assistant restart, the gateway lowers the charger to its failsafe current and leaves it there.",
+        "data": {
+          "failsafe_restore_current": "Put the current back after a failsafe trip"
+        },
+        "data_description": {
+          "failsafe_restore_current": "Home Assistant remembers the charger's current and sets it again once the heartbeat is back. Leave this off if an automation or load balancer sets the current; it will set it again itself."
         }
       }
     }

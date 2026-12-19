@@ -6,7 +6,48 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-19
+
 ### Added
+- **Car use: Normal, Home more or Away** (new select, and the
+  `wallbox_gateway.set_car_use` action), for when your routine changes.
+  - *Home more* (leave, working from home): the commute reserve and morning
+    floor drop to a home reserve (default 30%), the solar plan counts the car
+    as home by day, and top-ups wait for the cheap window.
+  - *Away*: no grid charging to a target (it never stops a charge it didn't
+    start), no periodic balance, and plug-in and balance reminders are muted.
+    The critical level still applies.
+  - An optional "until" date puts it back to Normal at 3 pm that day.
+- **Car use suggestions** (on by default when the solar plan is on Preview or
+  On; turn them off on the app's Charge Assistant page). The assistant learns when the car is
+  usually out (from the car's location, or plug-in times if there's no
+  location) and, checking at about 10 am and 7 pm, suggests *Home more* when
+  the car has been home for longer than your usual break, or *Normal* when
+  your routine is back. It works with any days, shifts or rosters, not just a
+  Monday to Friday job. Each notification has *Switch* and *Not now* buttons
+  (expand the notification to see them); nothing changes until you tap one.
+  Optional: pick a routine zone such as Work, so the car's tracker going
+  there while on *Home more* asks about going back to Normal.
+- **Tapping any assistant notification opens a page:** your *Tap opens* path
+  if you set one, otherwise the Wallbox Gateway app (called add-on before
+  HA 2026.2), otherwise the charger's device page.
+- **One-off battery balance:** *Balance tonight*, *Balance now* and *Cancel
+  balance* buttons, and the `wallbox_gateway.balance_charge` action.
+- **Live solar / grid split** of the charging power.
+- **Feeds the gateway's heartbeat failsafe.** With the failsafe turned on in
+  the gateway (`/config` > Heartbeat Failsafe, gateway firmware with
+  esp32-wallbox #101), the integration sends `POST /api/heartbeat` every
+  20 s while Home Assistant runs, so no heartbeat automation is needed. It
+  also beats while the failsafe is off, so turning it on (which reboots the
+  gateway) is covered before the next poll. Firmware without the failsafe is
+  never sent anything. A failed heartbeat is retried every 5 s and logged
+  once.
+- **Put the current back after a failsafe trip** (Configure > Failsafe, off
+  by default). The gateway leaves the charger at the failsafe current after
+  a trip; with this on, Home Assistant remembers the charger's current
+  (kept across restarts) and sets it again after the first heartbeat that
+  ends the trip. Leave it off if an automation or load balancer sets the
+  current.
 - **Choose when to charge within the cheap window:** *As late as possible*
   (the default, as before), *Centred*, or *As early as possible*, so a car
   that charges slower than planned still finishes inside the window.

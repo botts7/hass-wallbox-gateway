@@ -109,6 +109,7 @@ from .const import (
     CA_TARIFF_ENTITY,
     CA_TITLE,
     CA_TRIGGERS,
+    CONF_FAILSAFE_RESTORE,
     CONF_POLL_INTERVAL,
     CONF_UPDATE_CHANNEL,
     DEFAULT_POLL_INTERVAL,
@@ -430,11 +431,30 @@ class WallboxGatewayOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        """Top-level options menu: Charge Assistant, Vehicles, Firmware."""
+        """Top-level options menu: Charge Assistant, Vehicles, Firmware,
+        Failsafe."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["charge_assistant", "vehicles", "firmware"],
+            menu_options=["charge_assistant", "vehicles", "firmware", "failsafe"],
         )
+
+    # ---- Gateway heartbeat failsafe ----
+    async def async_step_failsafe(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    **self.config_entry.options,
+                    CONF_FAILSAFE_RESTORE: bool(user_input[CONF_FAILSAFE_RESTORE]),
+                },
+            )
+        cur = bool(self.config_entry.options.get(CONF_FAILSAFE_RESTORE, False))
+        schema = vol.Schema(
+            {vol.Required(CONF_FAILSAFE_RESTORE, default=cur): selector.BooleanSelector()}
+        )
+        return self.async_show_form(step_id="failsafe", data_schema=schema)
 
     # ---- Firmware update channel ----
     async def async_step_firmware(
