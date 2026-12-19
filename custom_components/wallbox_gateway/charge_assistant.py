@@ -46,6 +46,7 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.util import dt as dt_util
+from homeassistant.util import slugify
 
 from .const import (
     CA_ACTIONABLE,
@@ -1588,7 +1589,8 @@ class ChargeAssistant:
             start = charge_window.to_minutes(s_str)
             if end is None or start is None:
                 return None, ""
-            reason = f"to reach {target:.0f}% by {opts.get(CA_WINDOW_END)}"
+            # The margined end, the time charging really stops (review 19 Dec 2026).
+            reason = f"to reach {target:.0f}% by {e_str}"
             end_dt = self._next_local_minute(end)
             if self._overnight_balance():
                 # Finish-overnight balance: may start before the window opens.
@@ -2164,7 +2166,10 @@ class ChargeAssistant:
             raise ServiceValidationError(
                 f"Car use: {mode!r} until {until!r} isn't valid (the end must be a future "
                 f"date; it ends at {usage_mode.END_HOUR}:00 that day).")
-        before = self.car_use()
+        # Read without car_use()'s expiry side effects: an "until" that ends
+        # right now is simply replaced, so the user gets one message, not a
+        # "back to Normal" followed by the new mode (review 19 Dec 2026).
+        before = usage_mode.current(self._usage, dt_util.now())
         self._usage = None if state["mode"] == usage_mode.MODE_NORMAL else state
         if state["mode"] != before:
             self._usage_changed = dt_util.now().replace(tzinfo=None).isoformat(timespec="minutes")
@@ -3006,7 +3011,7 @@ class ChargeAssistant:
             self._set_active_car(guess, "guess refined")
         await self._send_identity_prompt(guess)
 
-    def _tap_target(self, user_path: str | None = None) -> str | None:
+    def _tap_target(self, user_path: str | None = None, admin: bool = True) -> str | None:
         """Where a tap on a notification goes (notify_tap)."""
         panels = []
         try:
@@ -3019,7 +3024,36 @@ class ChargeAssistant:
             device_id = devs[0].id if devs else None
         except Exception:  # noqa: BLE001
             device_id = None
-        return notify_tap.target(user_path, panels, device_id)
+        return notify_tap.target(user_path, panels, device_id, admin)
+
+    async def _owner_is_admin(self, service: str) -> bool:
+        """False only when ``service`` is a companion app whose HA user is
+        known not to be an administrator (app panels are admin-only); True
+        when it can't be told, so the app panel stays the default."""
+        name = notify_tap.mobile_app_name(service)
+        if not name:
+            return True
+        try:
+            for e in self.hass.config_entries.async_entries("mobile_app"):
+                if slugify(str(e.data.get("device_name") or "")) != name:
+                    continue
+                uid = e.data.get("user_id")
+                user = await self.hass.auth.async_get_user(uid) if uid else None
+                return True if user is None else bool(user.is_admin)
+        except Exception:  # noqa: BLE001 — never block a notification on this
+            return True
+        return True
+
+    async def _with_tap_for(self, payload: dict, service: str,
+                            user_path: str | None = None) -> dict:
+        """``payload`` for one notify service, its data carrying the tap
+        target that service's owner can open (notify_tap)."""
+        admin = await self._owner_is_admin(service)
+        out = dict(payload)
+        data = notify_tap.with_tap(payload.get("data"), self._tap_target(user_path, admin))
+        if data:
+            out["data"] = data
+        return out
 
     def _notify_services(self) -> list[str]:
         raw = self._opts.get(CA_NOTIFY_SERVICE) or self._rem.get(CA_NOTIFY_SERVICE) or ""
@@ -3038,13 +3072,13 @@ class ChargeAssistant:
         payload = {
             "title": "Which car is charging?",
             "message": f"🔌 Plugged in — is it the {gname}? Confirm, or pick another.",
-            "data": notify_tap.with_tap({"actions": actions, "tag": "wb_ca_identity"},
-                                        self._tap_target()),
+            "data": {"actions": actions, "tag": "wb_ca_identity"},
         }
         for svc in services:
             domain, name = svc.split(".", 1)
             try:
-                await self.hass.services.async_call(domain, name, payload, blocking=True)
+                await self.hass.services.async_call(
+                    domain, name, await self._with_tap_for(payload, svc), blocking=True)
             except Exception:  # noqa: BLE001 — a notify failure must not crash the loop
                 _LOGGER.debug("Charge Assistant: identity prompt failed via %s", svc)
 
@@ -3217,12 +3251,13 @@ class ChargeAssistant:
         payload = {
             "title": "Plug in your car",
             "message": f"🔌 Plug in the {car} — {reason}",
-            "data": notify_tap.with_tap({"tag": "wb_ca_plugrec"}, self._tap_target()),
+            "data": {"tag": "wb_ca_plugrec"},
         }
         for svc in services:
             domain, name = svc.split(".", 1)
             try:
-                await self.hass.services.async_call(domain, name, payload, blocking=True)
+                await self.hass.services.async_call(
+                    domain, name, await self._with_tap_for(payload, svc), blocking=True)
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("Charge Assistant: plug recommendation failed via %s", svc)
 
@@ -4645,18 +4680,19 @@ class ChargeAssistant:
                     actions.append({"action": CA_SKIP_ACTION, "title": "Skip"})
                     data["actions"] = actions
 
-            # A tap opens a useful page (notify_tap): the reminder's own "Tap
-            # opens" path, else the app panel, else the charger's device page.
-            data = notify_tap.with_tap(data, self._tap_target(
-                cfg.get(CA_TAP_PATH) if message_override is None else None))
             payload = {"title": cfg.get(CA_TITLE) or "Wallbox", "message": message}
             if data:
                 payload["data"] = data
+            # A tap opens a useful page (notify_tap): the reminder's own "Tap
+            # opens" path, else the app panel (admins), else the charger's
+            # device page. Per service, as phones can belong to different users.
+            tap_path = cfg.get(CA_TAP_PATH) if message_override is None else None
             sent = []
             for svc in services:
                 domain, name = svc.split(".", 1)
-                _LOGGER.debug("Charge Assistant: calling %s.%s payload=%s", domain, name, payload)
-                await self.hass.services.async_call(domain, name, payload, blocking=True)
+                svc_payload = await self._with_tap_for(payload, svc, tap_path)
+                _LOGGER.debug("Charge Assistant: calling %s.%s payload=%s", domain, name, svc_payload)
+                await self.hass.services.async_call(domain, name, svc_payload, blocking=True)
                 sent.append(f"{domain}.{name}")
             _LOGGER.info("Charge Assistant: notification sent via %s (trigger=%s)", ", ".join(sent), source)
             self._last_result = f"sent OK via {', '.join(sent)}\npayload={payload}"
